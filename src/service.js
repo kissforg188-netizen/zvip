@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { AppError } from './billing.js';
 import { LANGUAGES, detectLanguage } from './languages.js';
+import { openLiveCall } from './livecall.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
@@ -8,7 +9,7 @@ const INVITE_DAYS = 7;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
-export function createService({ db, billing, provider, config, push }) {
+export function createService({ db, billing, provider, liveProvider, config, push, pushSound }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
   const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
@@ -183,7 +184,7 @@ export function createService({ db, billing, provider, config, push }) {
   }
 
   // ---- calls ----
-  const callView = (c) => ({ id: c.id, roomId: c.room_id, callerId: c.caller_id, status: c.status, answeredAt: c.answered_at, endedAt: c.ended_at, reason: c.end_reason, minutes: c.minutes_billed });
+  const callView = (c) => ({ id: c.id, roomId: c.room_id, callerId: c.caller_id, status: c.status, answeredAt: c.answered_at, endedAt: c.ended_at, reason: c.end_reason, minutes: c.minutes_billed, live: !!live.get(c.id)?.translation });
   const currentCall = (userId) => one(
     "SELECT c.* FROM calls c JOIN room_members m ON m.room_id=c.room_id WHERE m.user_id=$1 AND c.status<>'ended' LIMIT 1", [userId]);
   const pushCall = async (c) => broadcast(await members(c.room_id), { type: 'call', call: callView(c) });
@@ -215,10 +216,32 @@ export function createService({ db, billing, provider, config, push }) {
     clearTimeout(state?.ring);
     if (!await billMinute(active, 1)) return callView(await one('SELECT * FROM calls WHERE id=$1', [callId]));
     let minute = 1;
+    if (state && live.has(callId)) await openTranslation(active, state);
     if (state) state.meter = setInterval(() => track(billMinute(active, ++minute)), config.minuteMs);
     await pushCall({ ...active, minutes_billed: 1 });
     return callView({ ...active, minutes_billed: 1 });
   }
+
+  // Live translation when there is a key for it. If it fails, both phones are told and go sentence by sentence.
+  async function openTranslation(call, state) {
+    if (!liveProvider) return;
+    const people = await members(call.room_id);
+    if (people.length !== 2 || people[0].lang === people[1].lang) return;
+    try { await billing.assertUnderCostCap(); } catch { return; }
+    state.translation = openLiveCall({
+      provider: liveProvider, config, billing, db, call, people, broadcast, pushSound, messageById,
+      down: () => {
+        console.log('call: live translation is off, going sentence by sentence');
+        for (const p of people) speaking.delete(p.id);
+        state.translation = null;
+        track(one('SELECT * FROM calls WHERE id=$1', [call.id]).then((c) => c?.status === 'active' && pushCall(c)));
+      },
+    });
+    for (const p of people) speaking.set(p.id, state.translation);
+  }
+  // Sound from a phone that is in a live call. Anything else is dropped.
+  const speaking = new Map(); // userId -> the call's translation
+  const hearSound = (userId, pcm) => speaking.get(userId)?.hear(userId, pcm);
 
   // Each started minute is charged to the caller, once, at its start.
   async function billMinute(c, minute) {
@@ -240,6 +263,12 @@ export function createService({ db, billing, provider, config, push }) {
     const state = live.get(callId);
     if (state) {
       clearTimeout(state.ring); clearInterval(state.meter); for (const d of state.drops.values()) clearTimeout(d);
+      if (state.translation) {
+        const { translation } = state;
+        for (const [id, t] of speaking) if (t === translation) speaking.delete(id);
+        translation.stop();
+        await translation.idle(); // the last words belong to the call
+      }
       live.delete(callId);
     }
     if (c) await pushCall(c);
@@ -399,14 +428,14 @@ export function createService({ db, billing, provider, config, push }) {
   return {
     signup, userByToken, createDeviceCode, useDeviceCode, updateProfile, createInvite, inviteInfo, acceptInvite,
     listRooms, listMessages, sendText, retryText,
-    startCall, answerCall, hangUp, signal, utterance, voiceMessage, voiceSample, getAudio, deleteCallMessages, onOffline, onOnline,
+    startCall, answerCall, hangUp, signal, utterance, hearSound, voiceMessage, voiceSample, getAudio, deleteCallMessages, onOffline, onOnline,
     idle: async () => { while (running.size) await Promise.all(running); },
     // Calls cannot survive a restart: their timers are gone. Minutes already used stay billed.
     recover: async () => {
       await db.query("UPDATE calls SET status='ended',ended_at=now(),end_reason='server_error' WHERE status<>'ended'");
       await db.query("UPDATE messages SET status='failed' WHERE status='pending'");
     },
-    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.meter); for (const d of s.drops.values()) clearTimeout(d); } },
+    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.meter); s.translation?.stop(); for (const d of s.drops.values()) clearTimeout(d); } },
   };
 }
 

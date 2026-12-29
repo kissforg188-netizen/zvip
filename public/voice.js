@@ -80,6 +80,31 @@ export class CallAudio {
     this.context.resume();
     if (canSpeak) { speechSynthesis.getVoices(); speechSynthesis.speak(new SpeechSynthesisUtterance('')); }
   }
+  // Live translation: the microphone is sent all the time, silence too, in pieces of about 120 ms.
+  liveTo(send) { this.sendLive = send; this.pieces = []; }
+  piece(block) {
+    this.pieces.push(this.muted || this.playing ? new Float32Array(block.length) : block); // never translate the phone's own sound
+    if (this.pieces.length < 4) return;
+    this.sendLive(new Uint8Array(toWav(this.pieces, this.context.sampleRate), 44));
+    this.pieces = [];
+  }
+  // The translated voice as it comes: 16-bit sound at 24 kHz, each piece right after the one before.
+  playLive(data, text) {
+    if (this.closed) return;
+    if (this.context.state !== 'running') this.context.resume().catch(() => {});
+    const pcm = new Int16Array(data), sound = this.context.createBuffer(1, pcm.length, 24000), out = sound.getChannelData(0);
+    let sum = 0;
+    for (let i = 0; i < pcm.length; i++) { out[i] = pcm[i] / 32768; sum += out[i] * out[i]; }
+    const source = this.context.createBufferSource(), now = this.context.currentTime;
+    source.buffer = sound; source.connect(this.context.destination);
+    this.until = Math.max(now + 0.1, this.until ?? 0);
+    source.start(this.until); this.until += sound.duration;
+    if (Math.sqrt(sum / pcm.length) < 0.004) return; // silence between words
+    if (!this.playing) { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onSound('live translation'); }
+    this.onPlaying(text());
+    clearTimeout(this.quiet);
+    this.quiet = setTimeout(() => { this.playing = false; this.detector?.reset(); this.onPlaying(null); }, (this.until - now) * 1000 + 300);
+  }
   async listen() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (this.closed) return stream.getTracks().forEach((t) => t.stop());
@@ -91,6 +116,7 @@ export class CallAudio {
     this.detector = new SentenceDetector(this.context.sampleRate, this.onSentence, this.onTalking);
     // While translated speech plays the microphone is ignored, so the phone never translates itself.
     tap.port.onmessage = ({ data }) => { 
+      if (this.sendLive && !this.closed) this.piece(data);
       if (this.muted || this.playing || this.closed) return;
       // Nor does it while the other person's real voice comes out of the speaker.
       if (!this.detector.talking && this.hearsPeer()) this.detector.reset(); else this.detector.push(data);
@@ -200,7 +226,7 @@ export class CallAudio {
     });
   }
   close() {
-    this.closed = true;
+    this.closed = true; clearTimeout(this.quiet);
     this.stopPlaying?.();
     if (canSpeak) speechSynthesis.cancel();
     this.stream?.getTracks().forEach((t) => t.stop());

@@ -9,6 +9,7 @@ import { openDb } from './db.js';
 import { AppError, createBilling } from './billing.js';
 import { createService } from './service.js';
 import { createMaxPlus } from './providers/maxplus.js';
+import { createLive } from './providers/live.js';
 import { createMock } from './providers/mock.js';
 import { enabledLanguages } from './languages.js';
 import { selfCheck } from './selfcheck.js';
@@ -51,7 +52,9 @@ export async function startServer(config, { provider } = {}) {
   const ai = provider ?? (config.maxplus.key ? createMaxPlus(config) : createMock());
   const sockets = new Map(); // userId -> Set of sockets
   const push = (userId, event) => { for (const s of sockets.get(userId) ?? []) if (s.readyState === 1) s.send(JSON.stringify(event)); };
-  const service = createService({ db, billing, provider: ai, config, push });
+  const pushSound = (userId, pcm) => { for (const s of sockets.get(userId) ?? []) if (s.readyState === 1 && s.bufferedAmount < 500_000) s.send(pcm); };
+  const liveProvider = config.google.key ? createLive(config.google) : null;
+  const service = createService({ db, billing, provider: ai, liveProvider, config, push, pushSound });
   await service.recover();
 
   const tries = new Map(); // signups per address in the last ten minutes
@@ -177,7 +180,7 @@ export async function startServer(config, { provider } = {}) {
     }
   });
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16_384 });
   server.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => {});
     try {
@@ -189,6 +192,7 @@ export async function startServer(config, { provider } = {}) {
         ws.alive = true;
         ws.on('pong', () => { ws.alive = true; });
         ws.on('error', () => {});
+        ws.on('message', (data, binary) => { if (binary && data.length % 2 === 0) service.hearSound(user.id, data); });
         ws.on('close', () => {
           mine.delete(ws);
           if (!mine.size) { sockets.delete(user.id); if (!closing) service.onOffline(user.id).catch(console.error); }
@@ -205,7 +209,7 @@ export async function startServer(config, { provider } = {}) {
 
   await new Promise((resolve) => server.listen(config.port, resolve));
   return {
-    port: server.address().port, service, billing, db, provider: ai,
+    port: server.address().port, service, billing, db, provider: ai, liveProvider,
     async close() {
       closing = true;
       clearInterval(beat); service.stop();
@@ -223,6 +227,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const app = await startServer(config);
   if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus, app.db)).catch((error) => console.error('bench', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
+  if (config.google.key && config.maxplus.key) import('./livecheck.js').then((m) => m.liveCheck({ db: app.db, config, live: app.liveProvider })).catch((error) => console.error('livecheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
 }

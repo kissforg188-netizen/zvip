@@ -26,7 +26,7 @@ export async function start(env = {}, { provider, tweak } = {}) {
     const cookie = res.headers.get('set-cookie').split(';')[0];
     const events = [];
     const ws = new (await import('ws')).default(`ws://localhost:${app.port}/ws`, { headers: { Cookie: cookie, Origin: origin } });
-    ws.on('message', (m) => events.push(JSON.parse(m)));
+    ws.on('message', (m, binary) => { if (!binary) events.push(JSON.parse(m)); });
     await new Promise((ok, no) => { ws.once('message', ok); ws.once('error', no); });
     return { id: data.id, cookie, events, ws, req: (m, p, b, h) => request(cookie, m, p, b, h),
       until: async (test, ms = 3000) => {

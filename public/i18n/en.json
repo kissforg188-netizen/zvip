@@ -42,6 +42,7 @@
  "unmute": "Unmute",
  "st_idle": "Go ahead and talk",
  "st_idle_text": "Pause after a sentence and it gets translated",
+  "st_live_text": "Just keep talking, it is translated as you speak",
  "st_muted": "Microphone is off",
  "st_talk": "Listening to you",
  "st_translate": "Translating",

@@ -313,12 +313,15 @@ function drawCall() {
   if (!box || !state.call) return;
   const { peer } = room(state.call.roomId);
   const wave = () => h('span', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'));
-  let label = t('st_idle'), text = t('st_idle_text'), who = null, moving = false;
+  const now = state.captions ?? {}, theirs = now[peer.id]?.said || now[peer.id]?.heard, own = now[me.id]?.heard;
+  let label = t('st_idle'), text = t(state.call.live ? 'st_live_text' : 'st_idle_text'), who = null, moving = false;
   if (state.playing) { label = t('st_play', { name: peer.name }); text = state.playing; who = peer; moving = true; }
-  else if (state.talking) { label = t('st_talk'); text = '…'; who = me; moving = true; }
+  else if (state.talking) { label = t('st_talk'); text = own || '…'; who = me; moving = true; }
   else if (state.waiting?.length) { label = t('st_voice', { name: peer.name }); text = state.waiting[0]; }
   else if (state.stages[peer.id] === 'translating' || state.stages[me.id] === 'translating') { label = t('st_translate'); text = '…'; }
-  else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = '…'; who = peer; moving = true; }
+  else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = theirs || '…'; who = peer; moving = true; }
+  else if (theirs) { label = t('st_play', { name: peer.name }); text = theirs; who = peer; }
+  else if (own) { label = t('st_talk'); text = own; who = me; }
   else if (audio?.muted) { label = t('st_muted'); text = ''; }
   box.style.background = who ? lang(who.lang).color : '#2A3745';
   box.style.color = who ? lang(who.lang).ink : '#FFFFFF';
@@ -398,12 +401,13 @@ async function toggleCamera() {
   if (camera.on) return camera.stop();
   try { await camera.start(); } catch (error) { console.warn(error); say(t('cam_blocked')); }
 }
+const sendSound = (pcm) => { if (state.call?.status === 'active' && socket?.readyState === 1) socket.send(pcm); };
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
-  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {} });
+  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {} });
   audio = new CallAudio({
-    onSentence: (wav) => { if (state.call?.status === 'active') api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
+    onSentence: (wav) => { if (state.call?.status === 'active' && !state.call.live) api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
     onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
     onPlaying: (text) => { state.playing = text; if (camera) camera.ear.volume = text ? 0.25 : 1; drawCall(); },
     onWaiting: (n, text) => { if (n > 0) state.waiting.push(text); else state.waiting.shift(); drawCall(); },
@@ -450,7 +454,7 @@ async function joinCall(answering) {
   openAudio();
   try {
     if (answering) onCall(await api(`/calls/${state.call.id}/answer`, { method: 'POST' }));
-    else { state.lines = await api(`/rooms/${state.call.roomId}/messages?call=${state.call.id}`); go('call'); openCamera(state.call); }
+    else { state.lines = await api(`/rooms/${state.call.roomId}/messages?call=${state.call.id}`); go('call'); openCamera(state.call); audio.liveTo(state.call.live ? sendSound : null); }
     if (audio) await listen();
   } catch (error) { audio?.close(); audio = null; explain(error.code); }
 }
@@ -466,6 +470,7 @@ async function onCall(call) {
     state.call = call;
     if (fresh) state.lines = [];
     if (call.status === 'ringing') { if (fresh) { go(call.callerId === me.id ? 'ringing' : 'incoming'); ring(true, call.callerId === me.id); } } else if (fresh || was !== 'active') go(audio ? 'call' : 'rejoin');
+    if (audio) audio.liveTo(call.live ? sendSound : null);
     if (call.status === 'active' && audio && (fresh || was !== 'active' || !camera)) openCamera(call);
     return;
   }
@@ -508,11 +513,13 @@ const handlers = {
     }
   },
   rooms: async () => { state.rooms = await api('/rooms'); if (['contacts', 'chat'].includes(state.view)) go(state.view); },
-  message: ({ message: m }) => {
+  // Words of a live call as they are heard and translated.
+  caption: ({ callId, speakerId, heard, said }) => { if (state.call?.id === callId) { state.captions[speakerId] = { heard, said }; if (said && speakerId !== me.id) state.lastSaid = said; drawCall(); } },
+  message: ({ message: m, spoken }) => {
     const r = room(m.roomId);
     if (r && (!r.last || r.last.seq <= m.seq)) r.last = m;
     if (m.roomId === state.roomId) { put(state.messages, m); drawMessages(m.senderId === me.id); }
-    if (state.call && m.callId === state.call.id) { put(state.lines, m); drawCall(); voice(m); }
+    if (state.call && m.callId === state.call.id) { put(state.lines, m); drawCall(); if (!spoken) voice(m); }
     if (state.view === 'after' && m.callId === state.ended.call.id) { put(state.ended.lines, m); go('after'); }
     if (state.view === 'contacts') go('contacts');
   },
@@ -532,7 +539,10 @@ const handlers = {
 };
 function connect(delay = 500) {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  socket.onmessage = ({ data }) => { const e = JSON.parse(data); Promise.resolve(handlers[e.type]?.(e)).catch(console.error); };
+  socket.binaryType = 'arraybuffer';
+  socket.onmessage = ({ data }) => {
+    if (typeof data !== 'string') return audio?.playLive(data, () => state.captions[room(state.call?.roomId)?.peer.id]?.said || state.lastSaid || '…');
+    const e = JSON.parse(data); Promise.resolve(handlers[e.type]?.(e)).catch(console.error); };
   socket.onopen = () => { delay = 500; state.online = true; if (notice.textContent === t('offline')) notice.textContent = ''; };
   socket.onclose = () => {
     state.online = false; state.reconnected = true;

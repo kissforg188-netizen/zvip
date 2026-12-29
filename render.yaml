@@ -26,4 +26,5 @@ services:
         generateValue: true
       - key: ADMIN_TOKEN
         generateValue: true
+      # แปลสดตอนโทร: เพิ่ม GEMINI_API_KEY เองในหน้า Environment ถ้าไม่มี สายจะแปลทีละประโยคผ่าน MaxPlus
       # เริ่มเป็นโหมดทดลอง ใช้ของจริงให้เพิ่ม MAXPLUS_API_KEY เองในหน้า Environment
