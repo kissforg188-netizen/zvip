@@ -223,10 +223,10 @@ export class CallAudio {
     early?.catch(() => {});
     this.behind = (this.behind ?? 0) + 1;
     this.onWaiting(1, text);
-    let waiting = true;
+    let waiting = true, streamed = false;
     const ready = () => { if (waiting) { waiting = false; this.behind--; this.onWaiting(-1); } };
     this.queue = this.queue.then(async () => {
-      if (early && !await early.catch(() => 1)) return;
+      if (early && !await early.catch(() => 1)) { streamed = true; return; } // it came over the open line instead, see playLive
       for (let i = 0; i < 80 && this.detector?.talking && !this.closed; i++) await new Promise((r) => setTimeout(r, 100)); // let me finish my sentence first
       if (this.closed) return;
       const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; ready(); this.onPlaying(text); };
@@ -243,16 +243,16 @@ export class CallAudio {
         await this.speak(text, lang, spare());
         return this.onSound('phone voice, the server had none');
       }
-      if (this.closed || !data) return; // no data: the voice came over the open line instead, see playLive
+      if (this.closed) return;
       // iPhones pause the sound system when the microphone opens or another app rings; wake it before playing.
       if (this.context.state !== 'running') await Promise.race([this.context.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
       if (this.closed) return;
       if (this.context.state === 'running') await this.playBuffer(await this.context.decodeAudioData(data), start);
       else await this.playFile(data, start);
-    }).then(() => this.playing && !(this.until > this.context.currentTime) && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
+    }).then(() => this.playing && !streamed && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
       .catch((error) => { if (!this.closed) { console.error('playback', error); this.onSound(`failed: ${error.name} ${error.message}`); } }).finally(() => {
         ready();
-        if (this.until > this.context.currentTime) return; // a voice from the open line is still playing and ends by itself
+        if (streamed) return;
         this.playing = false;
         this.detector?.reset();
         this.onPlaying(null);

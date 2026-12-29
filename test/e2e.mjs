@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { start } from './helpers.js';
+import { fakeGoogle } from './google-server.js';
 
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const shots = process.env.SHOTS_DIR ?? join(tmpdir(), 'zvip-shots');
@@ -23,7 +24,9 @@ for (let i = 0; i < rate * 1.5; i++) {
 const mic = join(shots, 'mic.wav');
 writeFileSync(mic, wav);
 
-const app = await start({ SIGNUP_CODE: 'demo' });
+const google = await fakeGoogle((model, body) => (/always Thai/.test(body.systemInstruction.parts[0].text) ? { heard: 'วันนี้สะดวกคุยไหมครับ', translation: '오늘 통화 괜찮아요?' } : { heard: '네, 괜찮아요!', translation: 'ค่ะ สะดวกค่ะ' }));
+const told = [], log = console.log; console.log = (...x) => { told.push(x.join(' ')); log(...x); };
+const app = await start({ SIGNUP_CODE: 'demo', GEMINI_API_KEY: 'test', GEMINI_API_URL: google.url });
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${mic}`] });
 const problems = [];
 async function phone(name, locale, device, agent = '') {
@@ -93,6 +96,8 @@ try {
   await thai.waitForFunction(() => document.querySelectorAll('#lines p').length >= 2, null, { timeout: 30000 });
   await korean.waitForFunction(() => /님의 말을 듣는 중/.test(document.querySelector('#status')?.textContent), null, { timeout: 30000 });
   await korean.shot('7-call-korean');
+  // both phones play the translated voice, and the real voice under it is off
+  for (const l of ['th', 'ko']) await (async () => { for (let i = 0; i < 100 && !told.includes(`call: ${l} phone: live translation`); i++) await thai.waitForTimeout(100); assert.ok(told.includes(`call: ${l} phone: live translation`), `${l} phone played the translation`); })();
   await thai.shot('8-call-thai');
   await thai.getByRole('button', { name: 'ปิดไมค์' }).click();
   await thai.getByRole('button', { name: 'เปิดไมค์' }).waitFor();
@@ -166,5 +171,5 @@ try {
   console.log(`ok: two phones chatted and called; pictures in ${shots}`);
 } finally {
   await browser.close();
-  await app.close();
+  await app.close(); await google.close();
 }
