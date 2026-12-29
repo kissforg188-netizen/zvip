@@ -1,4 +1,4 @@
-# ชุดทดลองบน Render แบบฟรี: เว็บพักเองเมื่อไม่มีคนใช้ 15 นาที และฐานข้อมูลฟรีหมดอายุใน 30 วัน
+# เว็บแบบเปิดตลอด (ราว $7 ต่อเดือน) ส่วนฐานข้อมูลใช้แบบฟรี ซึ่งหมดอายุใน 30 วัน ต้องอัปเกรดก่อนถ้าจะเก็บข้อมูล
 databases:
   - name: zvip-db
     plan: free
@@ -7,7 +7,7 @@ services:
   - type: web
     name: zvip
     runtime: node
-    plan: free
+    plan: 0.5c-512mb
     region: singapore
     buildCommand: npm ci
     startCommand: npm start
