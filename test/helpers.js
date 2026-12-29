@@ -8,10 +8,10 @@ export const wav = (seconds = 1) => {
   b.writeUInt32LE(16000, 24); b.writeUInt16LE(16, 34); b.write('data', 36);
   return b;
 };
-export async function start(env = {}, { provider, tweak } = {}) {
+export async function start(env = {}, { provider, tweak, sendPush } = {}) {
   const config = loadConfig({ PORT: '0', DATA_DIR: 'memory://', DATABASE_URL: process.env.TEST_DATABASE_URL, ...env });
   Object.assign(config, tweak);
-  const app = await startServer(config, { provider });
+  const app = await startServer(config, { provider, sendPush });
   const origin = `http://localhost:${app.port}`;
   const request = async (cookie, method, path, body, headers = {}) => {
     const res = await fetch(origin + path, { method, headers: { Origin: origin, ...(cookie && { Cookie: cookie }), ...headers }, body: Buffer.isBuffer(body) ? body : body && JSON.stringify(body) });

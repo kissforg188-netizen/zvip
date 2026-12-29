@@ -123,5 +123,21 @@
   "voice_vip": "VIP, coming soon",
   "voice_pick_hint": "Press play to listen first. The first time takes a moment. A voice you pick arrives about 7 to 9 seconds later than automatic.",
   "voice_no_sample": "Could not play the sample. Try again",
-  "st_voice": "{name}'s translated voice is coming"
+  "st_voice": "{name}'s translated voice is coming",
+  "online": "Online",
+  "online_room": "Online, in this chat",
+  "push_title": "Call notifications",
+  "push_why": "Your phone tells you when someone calls, even with the app closed",
+  "push_on": "Turn on call notifications",
+  "push_off": "Turn off notifications",
+  "push_is_on": "On for this device",
+  "push_ios": "On iPhone, add the home screen icon first and open the app from it to turn on notifications",
+  "push_denied": "Notifications for this app are blocked. Allow them in your phone or browser settings",
+  "push_failed": "Could not turn on notifications. Try again",
+  "push_call": "{name} is calling",
+  "push_call_body": "Tap to open the app and answer",
+  "push_missed": "Missed call from {name}",
+  "push_missed_body": "Tap to call back",
+  "push_ready": "Notifications are on",
+  "push_ready_body": "You will see this when someone calls"
 }

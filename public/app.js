@@ -3,7 +3,7 @@ import { CallAudio } from './voice.js';
 
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
-const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: null, stages: {}, lines: [], spoken: new Set(), online: true };
+const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: null, stages: {}, lines: [], spoken: new Set(), online: true, present: {} };
 let me, info, words = {}, fallback = {}, socket, audio, camera, noticeTimer;
 const inviteToken = /^\/i\/([\w-]+)/.exec(location.pathname)?.[1];
 
@@ -191,10 +191,11 @@ const screens = {
     state.rooms.length
       ? h('ul', {}, state.rooms.map((r) => h('li', { class: 'person' },
         h('button', { onclick: act(() => openRoom(r.id)) }, face(r.peer), h('span', { class: 'grow' },
-          h('span', { class: 'name clip', css: { display: 'block' } }, r.peer.name),
+          h('span', { class: 'name clip', css: { display: 'block' } }, r.peer.name, state.present[r.peer.id] && h('span', { class: 'on' }, t('online'))),
           h('span', { class: 'soft clip', css: { display: 'block' } }, r.last ? reading(r.last).main : t('new_friend')))),
         h('button', { class: 'icon', 'aria-label': t('call_name', { name: r.peer.name }), onclick: () => startCall(r.id) }, icon('phone')))))
       : h('p', { class: 'soft' }, t('no_contacts')),
+    pushOffer() && h('div', { class: 'card' }, h('h2', {}, t('push_title')), h('p', {}, t('push_why')), pushControl()),
     canAddIcon() && h('button', { class: 'outline end', onclick: act(addIcon) }, t('install')),
     h('div', { class: `card ${canAddIcon() ? '' : 'end'}` }, h('h2', {}, t('invite_title')), h('p', {}, t('invite_hint')), h('button', { onclick: act(sendInvite) }, t('invite')))),
   chat() {
@@ -204,7 +205,7 @@ const screens = {
       onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); input.form.requestSubmit(); } } });
     return [
       h('header', { class: 'bar' }, h('button', { class: 'icon', 'aria-label': t('back'), onclick: () => history.back() }, icon('back')),
-        h('div', { class: 'grow' }, h('h1', { class: 'name clip' }, peer.name), h('p', { class: 'soft clip' }, t('auto', { a: lang(me.lang).native, b: lang(peer.lang).native }))),
+        h('div', { class: 'grow' }, h('h1', { class: 'name clip' }, peer.name), h('p', { class: 'soft clip', id: 'present' }, presentLine(peer)), h('p', { class: 'soft clip' }, t('auto', { a: lang(me.lang).native, b: lang(peer.lang).native }))),
         h('button', { class: 'icon solid', 'aria-label': t('call_name', { name: peer.name }), onclick: () => startCall(state.roomId) }, icon('phone'))),
       h('div', { class: 'log', id: 'log' }),
       h('div', { class: 'composer' }, h('p', { class: 'soft' }, t('composer_hint', { name: peer.name, lang: lang(peer.lang).native })),
@@ -268,6 +269,7 @@ const screens = {
       h('div', { class: 'pair' }, ['studio', 'phone'].map((v) => h('button', { type: 'button', class: 'choice', 'aria-pressed': String(phoneVoice() === (v === 'phone')), css: { '--fill': lang(me.lang).color, '--on': lang(me.lang).ink },
         onclick: (e) => { localStorage.setItem('voice', v); for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); } }, t(`voice_${v}`)))),
       h('p', { class: 'soft' }, t('call_voice_hint'))),
+    h('section', { class: 'stack' }, h('h2', {}, t('push_title')), h('p', { class: 'soft' }, t('push_why')), pushControl()),
     h('section', { class: 'stack' }, h('h2', {}, t('device_title')), h('p', { class: 'soft' }, t('device_hint')), shown,
       h('button', { type: 'button', class: 'outline', onclick: act(async () => { shown.textContent = (await newDeviceCode()).replace(/(.{5})/, '$1 '); }) }, t('device_make'))),
     h('section', { class: 'stack' }, h('h2', {}, t('credit')), h('p', { css: { 'font-size': '24px', 'font-weight': '600' } }, t('credit_left', { n: money(credit.balance) })),
@@ -289,6 +291,7 @@ function go(view, extra = {}) {
   root.replaceChildren(...(info?.demo ? [h('p', { class: 'demo' }, t('demo'))] : []), ...content);
   root.style.setProperty('--mine', me ? lang(me.lang).color : '#F4B62B');
   root.style.setProperty('--mine-ink', me ? lang(me.lang).ink : '#16202B');
+  here();
   if (view === 'chat') drawMessages(true);
   if (view === 'call') { drawCall(); drawVideo(); }
 }
@@ -344,6 +347,67 @@ function drawVideo() {
   box.replaceChildren(...[camera.peerOn ? camera.theirs : h('p', { class: 'soft' }, t('cam_wait')), own].filter(Boolean));
   document.querySelector('.page').classList.toggle('seeing', !box.hidden);
   camera.play();
+}
+
+// ---- who is here ----
+const presentLine = (peer) => { const s = state.present[peer.id]; return s ? h('span', { class: 'on' }, t(s === 'room' ? 'online_room' : 'online')) : ''; };
+function drawPresent() {
+  if (state.view === 'contacts') return go('contacts');
+  const line = document.querySelector('#present');
+  if (line && room()) line.replaceChildren(presentLine(room().peer));
+}
+// Tells friends that the app is on the screen, and finds out whether the line to the server is still open:
+// a phone that slept may keep a dead one.
+let answered = true;
+function here() {
+  if (socket?.readyState !== 1) return;
+  const line = socket, roomId = state.call?.roomId ?? (state.view === 'chat' ? state.roomId : null);
+  answered = false;
+  line.send(JSON.stringify({ type: 'here', visible: !document.hidden, roomId }));
+  if (!document.hidden) setTimeout(() => { if (!answered && line === socket && !document.hidden) line.close(); }, 5000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && socket?.readyState === 3) reconnect?.(); else here(); });
+
+// ---- notifications while the app is closed ----
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushOn = () => canPush && Notification.permission === 'granted' && localStorage.getItem('push') === 'on';
+const pushOffer = () => !pushOn() && (canPush || (isApple && !isInstalled())) && !messenger;
+function pushControl() {
+  if (!canPush) return h('p', {}, t('push_ios'));
+  if (Notification.permission === 'denied') return h('p', {}, t('push_denied'));
+  const redraw = () => (state.view === 'contacts' ? go('contacts') : box.replaceWith(pushControl()));
+  const box = pushOn()
+    ? h('div', { class: 'stack' }, h('p', {}, t('push_is_on')), h('button', { type: 'button', class: 'outline', onclick: act(async () => { await stopPush(); redraw(); }) }, t('push_off')))
+    : h('div', { class: 'stack' }, h('button', { type: 'button', class: state.view === 'settings' ? 'outline' : '', onclick: act(async () => {
+      if (await Notification.requestPermission() === 'granted') {
+        try { await startPush(true); } catch (error) { console.error('push', error); say(t('push_failed')); }
+      }
+      redraw();
+    }) }, t('push_on')));
+  return box;
+}
+async function startPush(test) {
+  await navigator.serviceWorker.register('/sw.js');
+  const { pushManager } = await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(info.pushKey.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+  let sub = await pushManager.getSubscription();
+  const old = sub?.options.applicationServerKey;
+  if (old && String(new Uint8Array(old)) !== String(key)) { await sub.unsubscribe(); sub = null; }
+  sub ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('/push', { method: 'POST', body: { subscription: sub.toJSON(), test } });
+  localStorage.setItem('push', 'on');
+}
+async function stopPush() {
+  localStorage.setItem('push', 'off');
+  const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+  if (!sub) return;
+  await api('/push', { method: 'DELETE', body: { subscription: { endpoint: sub.endpoint } } });
+  await sub.unsubscribe();
+}
+// The call was taken or refused here: its notification has nothing left to say.
+async function clearNotice(call) {
+  const shown = await (await navigator.serviceWorker?.getRegistration())?.getNotifications({ tag: call.id }) ?? [];
+  for (const n of shown) if (n.data?.kind === 'call') n.close();
 }
 
 // ---- actions ----
@@ -437,7 +501,7 @@ function ring(on, waiting = false) {
   const context = bell ??= new AudioContext();
   let n = 0;
   const once = () => {
-    if (n++ > 30) return ring(false);
+    if (n++ > 35) return ring(false);
     if (!waiting) vibrate([400, 200, 400]);
     const tone = context.createOscillator(), gain = context.createGain();
     gain.gain.value = waiting ? 0.06 : 0.2; tone.frequency.value = waiting ? 425 : 520;
@@ -468,7 +532,7 @@ async function joinCall(answering) {
 const endCall = () => state.call && api(`/calls/${state.call.id}/end`, { method: 'POST' });
 
 async function onCall(call) {
-  if (call.status !== 'ringing') ring(false);
+  if (call.status !== 'ringing') { ring(false); clearNotice(call).catch(() => {}); }
   if (call.status !== 'ended') {
     if (!room(call.roomId)) state.rooms = await api('/rooms');
     const fresh = state.call?.id !== call.id;
@@ -511,7 +575,8 @@ function voice(m) {
   });
 }
 const handlers = {
-  hello: async ({ call }) => {
+  hello: async ({ call, present }) => {
+    state.present = present; drawPresent(); here();
     if (call) onCall(call); else if (state.call) onCall({ ...state.call, status: 'ended', reason: 'dropped', minutes: 0 });
     if (state.reconnected) { // catch up on what arrived while away
       state.rooms = await api('/rooms');
@@ -519,6 +584,8 @@ const handlers = {
       if (state.view === 'chat') { state.messages = await api(`/rooms/${state.roomId}/messages`); drawMessages(true); }
     }
   },
+  here: () => { answered = true; },
+  presence: ({ present }) => { Object.assign(state.present, present); drawPresent(); },
   rooms: async () => { state.rooms = await api('/rooms'); if (['contacts', 'chat'].includes(state.view)) go(state.view); },
   // Words of a live call as they are heard and translated.
   caption: ({ callId, speakerId, heard, said }) => { if (state.call?.id === callId) { state.captions[speakerId] = { heard, said }; if (said && speakerId !== me.id) state.lastSaid = said; drawCall(); } },
@@ -544,7 +611,9 @@ const handlers = {
   balance: ({ balance, lastMinute }) => { me.balance = balance; if (lastMinute) say(t('last_minute')); },
   error: ({ code }) => explain(code),
 };
+let reconnect;
 function connect(delay = 500) {
+  reconnect = null;
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket.binaryType = 'arraybuffer';
   socket.onmessage = ({ data }) => {
@@ -554,7 +623,8 @@ function connect(delay = 500) {
   socket.onclose = () => {
     state.online = false; state.reconnected = true;
     notice.textContent = t('offline');
-    setTimeout(() => connect(Math.min(delay * 2, 8000)), delay);
+    const timer = setTimeout(() => connect(Math.min(delay * 2, 8000)), delay);
+    reconnect = () => { clearTimeout(timer); connect(); };
   };
 }
 async function loadMe() {
@@ -580,5 +650,6 @@ async function boot(isNew = false) {
   if (joined && isNew && canAddIcon()) await showInstall(joined);
   else if (joined) await openRoom(joined); else go('contacts');
   connect();
+  if (pushOn()) startPush().catch((error) => console.warn('push', error)); // phones change their address now and then
 }
 boot().catch((error) => { console.error(error); explain(error.code); });

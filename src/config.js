@@ -65,7 +65,9 @@ export function loadConfig(env = process.env) {
     dailyCostCap: baht(num(env, 'DAILY_COST_CAP', 50)),
     // How the two phones find each other for video. Some mobile networks also need a TURN server here.
     iceServers: JSON.parse(env.ICE_SERVERS || '[{"urls":"stun:stun.l.google.com:19302"}]'),
-    ringSeconds: 45,
+    ringSeconds: 60, // long enough to open the app from a notification
+    ringAgainSeconds: 12,
+    publicUrl: env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || 'https://zvip.onrender.com',
     dropGraceSeconds: 20,
     minuteMs: 60_000,
   };

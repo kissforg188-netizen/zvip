@@ -63,3 +63,4 @@ input,textarea{width:100%;min-height:52px;border:2px solid var(--edge);border-ra
 .voice{display:flex;gap:10px;align-items:center}h3{font-size:16px;margin:0}
 .badge{background:var(--ink);color:#fff;border-radius:12px;padding:3px 10px;font-size:13px;white-space:nowrap}
 [aria-busy=true]{animation:busy 1s ease-in-out infinite alternate}@keyframes busy{to{opacity:.35}}@media(prefers-reduced-motion:reduce){[aria-busy=true]{animation:none;opacity:.5}}
+.on{color:#0B6B3A;font-size:14px;font-weight:600}.on::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#1E9E57;margin-right:6px}.name .on{margin-left:10px}#present:empty{display:none}

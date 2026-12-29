@@ -12,6 +12,7 @@ import { createMaxPlus } from './providers/maxplus.js';
 import { createLive } from './providers/live.js';
 import { createMock } from './providers/mock.js';
 import { enabledLanguages } from './languages.js';
+import { createPush } from './push.js';
 import { selfCheck } from './selfcheck.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
@@ -45,7 +46,7 @@ const sameOrigin = (req) => {
   try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
 };
 
-export async function startServer(config, { provider } = {}) {
+export async function startServer(config, { provider, sendPush } = {}) {
   const languages = enabledLanguages(config.enabledLangs);
   const db = await openDb(config);
   const billing = createBilling(db, config);
@@ -53,14 +54,24 @@ export async function startServer(config, { provider } = {}) {
   const sockets = new Map(); // userId -> Set of sockets
   const push = (userId, event) => { for (const s of sockets.get(userId) ?? []) if (s.readyState === 1) s.send(JSON.stringify(event)); };
   const pushSound = (userId, pcm) => { for (const s of sockets.get(userId) ?? []) if (s.readyState === 1 && s.bufferedAmount < 500_000) s.send(pcm); };
+  // Who has the app open on the screen: 'room' in the chat with that friend, 'app' anywhere else in the app.
+  const presence = (userId, roomId) => {
+    const seen = [...sockets.get(userId) ?? []].filter((s) => s.visible);
+    return seen.some((s) => s.room === roomId) ? 'room' : seen.length ? 'app' : null;
+  };
+  const friends = (userId) => db.query('SELECT b.room_id,b.user_id FROM room_members a JOIN room_members b ON b.room_id=a.room_id AND b.user_id<>a.user_id WHERE a.user_id=$1', [userId]);
+  async function tellPresence(userId) {
+    for (const f of await friends(userId)) push(f.user_id, { type: 'presence', present: { [userId]: presence(userId, f.room_id) } });
+  }
   const liveProvider = config.google.key ? createLive(config.google) : null;
-  const service = createService({ db, billing, provider: ai, liveProvider, config, push, pushSound });
+  const phones = await createPush({ db, send: sendPush, subject: config.publicUrl });
+  const service = createService({ db, billing, provider: ai, liveProvider, config, push, pushSound, notify: phones.notify });
   await service.recover();
 
   const tries = new Map(); // signups per address in the last ten minutes
   setInterval(() => tries.clear(), 600_000).unref();
 
-  const view = { languages, demo: ai.name === 'mock', iceServers: config.iceServers, voices: config.maxplus.voices, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
+  const view = { languages, pushKey: phones.publicKey, demo: ai.name === 'mock', iceServers: config.iceServers, voices: config.maxplus.voices, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
 
   async function api(req, res, url) {
     const path = url.pathname.slice(4);
@@ -105,6 +116,13 @@ export async function startServer(config, { provider } = {}) {
     if (!user) throw new AppError('signed_out', 401);
 
     if (m === 'PATCH' && path === '/me') { await service.updateProfile(user.id, await readJson(req)); return send({}); }
+    if (path === '/push' && (m === 'POST' || m === 'DELETE')) {
+      const { subscription, test } = await readJson(req);
+      if (m === 'DELETE') { await phones.remove(user.id, subscription?.endpoint); return send({}); }
+      await phones.save(user.id, subscription);
+      if (test) await phones.notify(user.id, 'ready', { endpoint: subscription.endpoint });
+      return send({});
+    }
     if (m === 'GET' && path === '/credit') return send({ balance: await billing.balance(user.id), history: await billing.history(user.id) });
     if (m === 'POST' && path === '/device-code') return send({ code: await service.createDeviceCode(user.id) });
     if (m === 'POST' && path === '/invites') return send({ token: await service.createInvite(user.id) });
@@ -192,13 +210,24 @@ export async function startServer(config, { provider } = {}) {
         ws.alive = true;
         ws.on('pong', () => { ws.alive = true; });
         ws.on('error', () => {});
-        ws.on('message', (data, binary) => { if (binary && data.length % 2 === 0) service.hearSound(user.id, data); });
+        ws.on('message', (data, binary) => {
+          if (binary) { if (data.length % 2 === 0) service.hearSound(user.id, data); return; }
+          let said; try { said = JSON.parse(data); } catch { return; }
+          if (said?.type !== 'here') return;
+          ws.send('{"type":"here"}'); // tells the phone the line is really open
+          const visible = said.visible === true, room = typeof said.roomId === 'string' ? said.roomId : null;
+          if (ws.visible === visible && ws.room === room) return;
+          Object.assign(ws, { visible, room });
+          tellPresence(user.id).catch(console.error);
+        });
         ws.on('close', () => {
           mine.delete(ws);
+          if (!closing && ws.visible) tellPresence(user.id).catch(console.error);
           if (!mine.size) { sockets.delete(user.id); if (!closing) service.onOffline(user.id).catch(console.error); }
         });
         const call = await service.onOnline(user.id).catch(() => null);
-        ws.send(JSON.stringify({ type: 'hello', call }));
+        const present = Object.fromEntries((await friends(user.id).catch(() => [])).map((f) => [f.user_id, presence(f.user_id, f.room_id)]));
+        ws.send(JSON.stringify({ type: 'hello', call, present }));
       });
     } catch (error) { console.error('upgrade', error); socket.destroy(); }
   });

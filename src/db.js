@@ -45,6 +45,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS voice_name TEXT;
 CREATE TABLE IF NOT EXISTS voice_samples (
   voice TEXT NOT NULL, lang TEXT NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (voice, lang));
 CREATE TABLE IF NOT EXISTS checks (setup TEXT PRIMARY KEY, passed_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS push_user ON push_subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS usage_created ON usage_events(created_at);
 `;
 

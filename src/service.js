@@ -9,7 +9,7 @@ const INVITE_DAYS = 7;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
-export function createService({ db, billing, provider, liveProvider, config, push, pushSound }) {
+export function createService({ db, billing, provider, liveProvider, config, push, pushSound, notify = async () => {} }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
   const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
@@ -202,6 +202,12 @@ export function createService({ db, billing, provider, liveProvider, config, pus
     });
     live.set(c.id, { chains: new Map(), voices: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
     await pushCall(c);
+    // A closed app is reached by a notification, repeated while it rings: one alone is a single short buzz.
+    const me = people.find((p) => p.id === userId);
+    const call = () => { for (const p of people) if (p.id !== userId) track(notify(p.id, 'call', { name: me.name, callId: c.id })); };
+    call();
+    const state = live.get(c.id);
+    if (state) state.again = setInterval(call, config.ringAgainSeconds * 1000);
     return callView(c);
   }
 
@@ -213,7 +219,7 @@ export function createService({ db, billing, provider, liveProvider, config, pus
     const active = await one("UPDATE calls SET status='active',answered_at=now() WHERE id=$1 AND status='ringing' RETURNING *", [callId]);
     if (!active) throw new AppError('call_over', 409);
     const state = live.get(callId);
-    clearTimeout(state?.ring);
+    clearTimeout(state?.ring); clearInterval(state?.again);
     if (!await billMinute(active, 1)) return callView(await one('SELECT * FROM calls WHERE id=$1', [callId]));
     let minute = 1;
     if (state && live.has(callId)) await openTranslation(active, state);
@@ -262,7 +268,7 @@ export function createService({ db, billing, provider, liveProvider, config, pus
     const c = await one("UPDATE calls SET status='ended',ended_at=now(),end_reason=$2 WHERE id=$1 AND status<>'ended' RETURNING *", [callId, reason]);
     const state = live.get(callId);
     if (state) {
-      clearTimeout(state.ring); clearInterval(state.meter); for (const d of state.drops.values()) clearTimeout(d);
+      clearTimeout(state.ring); clearInterval(state.again); clearInterval(state.meter); for (const d of state.drops.values()) clearTimeout(d);
       if (state.translation) {
         const { translation } = state;
         for (const [id, t] of speaking) if (t === translation) speaking.delete(id);
@@ -272,6 +278,10 @@ export function createService({ db, billing, provider, liveProvider, config, pus
       live.delete(callId);
     }
     if (c) await pushCall(c);
+    if (c && !c.answered_at && reason !== 'declined') { // in place of the ringing notification
+      const people = await members(c.room_id), caller = people.find((p) => p.id === c.caller_id);
+      for (const p of people) if (p !== caller) track(notify(p.id, 'missed', { name: caller.name, callId }));
+    }
   }
   async function hangUp(userId, callId) {
     const c = await one('SELECT * FROM calls WHERE id=$1', [callId]);
@@ -409,6 +419,7 @@ export function createService({ db, billing, provider, liveProvider, config, pus
     const c = await currentCall(userId);
     const state = c && live.get(c.id);
     if (!state || state.drops.has(userId)) return;
+    if (c.status === 'ringing' && c.caller_id !== userId) return; // still ringing: the app may be closed and opened by the notification
     state.drops.set(userId, setTimeout(() => track(endCall(c.id, 'dropped')), config.dropGraceSeconds * 1000));
   }
   async function onOnline(userId) {
@@ -435,7 +446,7 @@ export function createService({ db, billing, provider, liveProvider, config, pus
       await db.query("UPDATE calls SET status='ended',ended_at=now(),end_reason='server_error' WHERE status<>'ended'");
       await db.query("UPDATE messages SET status='failed' WHERE status='pending'");
     },
-    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.meter); s.translation?.stop(); for (const d of s.drops.values()) clearTimeout(d); } },
+    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.again); clearInterval(s.meter); s.translation?.stop(); for (const d of s.drops.values()) clearTimeout(d); } },
   };
 }
 
