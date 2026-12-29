@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { AppError } from './billing.js';
 import { LANGUAGES, detectLanguage } from './languages.js';
 import { openLiveCall } from './livecall.js';
+import { openInterpreter } from './providers/interpreter.js';
 import { firstGood } from './providers/google.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
@@ -233,9 +234,13 @@ export function createService({ db, billing, provider, liveProvider, ear, config
 
   // Live translation when there is a key for it. If it fails, both phones are told and go sentence by sentence.
   async function openTranslation(call, state) {
-    if (!liveProvider || config.google.calls !== 'live') return;
     const people = await members(call.room_id);
-    if (people.length !== 2 || people[0].lang === people[1].lang) return;
+    if (!liveProvider || people.length !== 2 || people[0].lang === people[1].lang) return;
+    if (config.google.calls === 'interpreter') {
+      state.interpreters = new Map(people.map((p) => [p.id, openInterpreter(config.google, { from: p.lang, to: people.find((x) => x !== p).lang, speaker: p })]));
+      return;
+    }
+    if (config.google.calls !== 'live') return;
     try { await billing.assertUnderCostCap(); } catch { return; }
     state.translation = openLiveCall({
       provider: liveProvider, config, billing, db, call, people, broadcast, pushSound, messageById,
@@ -278,6 +283,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
         translation.stop();
         await translation.idle(); // the last words belong to the call
       }
+      for (const i of state.interpreters?.values() ?? []) i.close();
       live.delete(callId);
     }
     if (c) await pushCall(c);
@@ -324,6 +330,8 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     try {
       stage('translating');
       await billing.assertUnderCostCap();
+      const interpreter = live.get(c.id)?.interpreters?.get(userId);
+      if (interpreter && people.length === 2 && await interpret(interpreter, { c, people, speaker, wav, seconds, clientId, previous, usage })) return;
       const began = Date.now();
       const slow = async () => {
         const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
@@ -367,6 +375,37 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     } finally {
       await previous; // a failed sentence must not let the next one overtake
       stage('idle');
+    }
+  }
+  // One sentence through the open lines. False when they fail before anything was heard, so that the slower way is taken.
+  async function interpret(line, { c, people, speaker, wav, seconds, clientId, previous, usage }) {
+    const listener = people.find((p) => p.id !== speaker.id), began = Date.now();
+    let first = 0, shown = false;
+    const caption = (heard, said) => { shown = true; broadcast(people, { type: 'caption', callId: c.id, speakerId: speaker.id, heard, said }); };
+    try {
+      const { text } = await line.hear(wav.subarray(44));
+      const hearing = Date.now() - began;
+      push(speaker.id, { type: 'caption', callId: c.id, speakerId: speaker.id, heard: text, said: '' }); shown = true;
+      await previous;
+      const r = await line.say(text, {
+        sound: (pcm) => { first ||= Date.now() - began; pushSound(listener.id, pcm); },
+        words: (said) => caption(text, said),
+      });
+      caption('', '');
+      await billing.recordUsage({ ...usage, provider: ear.name, kind: 'turn', model: r.model, from: speaker.lang, to: listener.lang, units: Math.ceil(seconds + r.seconds), unit: 'second', cost: Math.ceil(config.cost.turn + r.seconds * config.cost.voicePerSecond) });
+      const [row] = await db.query(
+        `INSERT INTO messages(id,room_id,sender_id,call_id,client_id,lang,text,status) VALUES($1,$2,$3,$4,$5,$6,$7,'done')
+         ON CONFLICT (sender_id,client_id) DO NOTHING RETURNING id`, [randomUUID(), c.room_id, speaker.id, c.id, clientId, speaker.lang, text.slice(0, 1000)]);
+      if (row) {
+        await db.query('INSERT INTO message_translations(message_id,lang,text) VALUES($1,$2,$3)', [row.id, listener.lang, r.text.slice(0, 1000)]);
+        broadcast(people, { type: 'message', message: await messageById(row.id), spoken: true });
+      }
+      console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard in ${hearing} ms, ${listener.lang} voice from ${first} ms, ${r.seconds.toFixed(1)} s long`);
+      return true;
+    } catch (error) {
+      if (shown) caption('', '');
+      console.log(`call: interpreter failed after ${Date.now() - began} ms (${error.message}), taking the slower way`);
+      return false;
     }
   }
   // The last lines of this call: they explain unclear words and who is meant.
@@ -497,7 +536,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       await db.query("UPDATE calls SET status='ended',ended_at=now(),end_reason='server_error' WHERE status<>'ended'");
       await db.query("UPDATE messages SET status='failed' WHERE status='pending'");
     },
-    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.again); clearInterval(s.meter); s.translation?.stop(); for (const d of s.drops.values()) clearTimeout(d); } },
+    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.again); clearInterval(s.meter); s.translation?.stop(); for (const i of s.interpreters?.values() ?? []) i.close(); for (const d of s.drops.values()) clearTimeout(d); } },
   };
 }
 

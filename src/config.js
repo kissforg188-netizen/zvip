@@ -39,9 +39,12 @@ export function loadConfig(env = process.env) {
       key: env.GEMINI_API_KEY || '',
       api: env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta',
       turnModels: list(env.TURN_MODEL, 'gemini-3.5-flash-lite,gemini-4-helium,gemini-3.5-flash'),
+      // The open lines of a call, see interpreter.js. The models above take over when these fail.
+      earModel: env.EAR_MODEL || 'gemini-3.5-transcribe-live',
+      mouthModel: env.MOUTH_MODEL || 'gemini-3.8-live',
       voiceModel: env.VOICE_MODEL || 'gemini-3.8-flash-tts',
-      // 'live' brings back the live translator: a second or two faster, but it often takes Thai for English or Vietnamese.
-      calls: env.CALL_MODE || 'sentence',
+      // 'live' brings back the live translator, which often takes Thai for English or Vietnamese.
+      calls: env.CALL_MODE || 'interpreter', // or 'sentence': ordinary requests only
       models: list(env.LIVE_MODEL, 'gemini-4-live-translate,gemini-3.5-live-translate-preview'),
       url: env.LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
     },

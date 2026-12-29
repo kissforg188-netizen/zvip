@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 
 // Stands in for Google in calls. `answer(model, body, nth)` gives what was heard; `answer.mute` takes the voice away.
 export async function fakeGoogle(answer) {
@@ -23,4 +24,30 @@ export async function fakeGoogle(answer) {
   });
   await new Promise((r) => server.listen(0, r));
   return { asked, voices, url: `http://localhost:${server.address().port}`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+}
+
+// Stands in for the two open lines of an interpreter. `script.hear(locale)` and `script.say(text)` give the words; null means silence.
+export async function fakeLines(script) {
+  const wss = new WebSocketServer({ port: 0 });
+  await new Promise((r) => wss.once('listening', r));
+  const setups = [];
+  wss.on('connection', (ws) => {
+    let hearing, mine;
+    const send = (serverContent) => ws.send(JSON.stringify({ serverContent }));
+    ws.on('message', (raw) => {
+      const { setup, realtimeInput: input } = JSON.parse(raw);
+      if (setup) { setups.push(mine = setup); hearing = /transcribe/.test(setup.model); return ws.send('{"setupComplete":{}}'); }
+      if (hearing && input.audioStreamEnd) { const text = script.hear(mine.inputAudioTranscription.languageCodes[0]); if (text) for (const part of text.match(/.{1,8}/gsu)) send({ inputTranscription: { text: part } }); }
+      if (!hearing && input.text) {
+        const text = script.say(input.text, ws);
+        if (!text) return;
+        const pcm = Buffer.alloc(24_000);
+        for (let n = 0; n < 12_000; n++) pcm.writeInt16LE(Math.round(Math.sin(n / 8) * 6000), n * 2);
+        send({ outputTranscription: { text } });
+        send({ modelTurn: { parts: [{ inlineData: { data: pcm.toString('base64') } }] } });
+        send({ turnComplete: true });
+      }
+    });
+  });
+  return { url: `ws://localhost:${wss.address().port}/`, setups, connections: wss.clients, close: () => { for (const c of wss.clients) c.terminate(); return new Promise((r) => wss.close(r)); } };
 }

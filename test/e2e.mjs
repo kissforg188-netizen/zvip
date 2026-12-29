@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { start } from './helpers.js';
-import { fakeGoogle } from './google-server.js';
+import { fakeGoogle, fakeLines } from './google-server.js';
 
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const shots = process.env.SHOTS_DIR ?? join(tmpdir(), 'zvip-shots');
@@ -25,8 +25,9 @@ const mic = join(shots, 'mic.wav');
 writeFileSync(mic, wav);
 
 const google = await fakeGoogle((model, body) => (/always Thai/.test(body.systemInstruction.parts[0].text) ? { heard: 'วันนี้สะดวกคุยไหมครับ', translation: '오늘 통화 괜찮아요?' } : { heard: '네, 괜찮아요!', translation: 'ค่ะ สะดวกค่ะ' }));
+const lines = await fakeLines({ hear: (l) => (l === 'th-TH' ? 'วันนี้สะดวกคุยไหมครับ' : '네, 괜찮아요!'), say: (text) => (/[ก-๙]/.test(text) ? '오늘 통화 괜찮아요?' : 'ค่ะ สะดวกค่ะ') });
 const told = [], log = console.log; console.log = (...x) => { told.push(x.join(' ')); log(...x); };
-const app = await start({ SIGNUP_CODE: 'demo', GEMINI_API_KEY: 'test', GEMINI_API_URL: google.url });
+const app = await start({ SIGNUP_CODE: 'demo', GEMINI_API_KEY: 'test', GEMINI_API_URL: google.url, LIVE_URL: lines.url });
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${mic}`] });
 const problems = [];
 async function phone(name, locale, device, agent = '') {
@@ -171,5 +172,5 @@ try {
   console.log(`ok: two phones chatted and called; pictures in ${shots}`);
 } finally {
   await browser.close();
-  await app.close(); await google.close();
+  await app.close(); await google.close(); await lines.close();
 }
