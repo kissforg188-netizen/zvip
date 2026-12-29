@@ -24,7 +24,7 @@ export function openLiveCall({ provider, config, billing, db, call, people, broa
     const l = { heard: '', said: '', in: 0, out: 0, timer: null };
     l.flush = () => {
       clearTimeout(l.timer);
-      const heard = tidy(l.heard), said = tidy(l.said);
+      const heard = tidy(l.heard), said = l.said.trim();
       l.heard = l.said = '';
       if (!heard && !said) return;
       broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: '', said: '' });
@@ -33,7 +33,7 @@ export function openLiveCall({ provider, config, billing, db, call, people, broa
       saving.add(job);
     };
     const words = () => {
-      broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: tidy(l.heard), said: tidy(l.said) });
+      broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: tidy(l.heard), said: l.said.trim() });
       clearTimeout(l.timer);
       if (l.said.length > 160 && /[.!?。…]\s*$/.test(l.said)) return l.flush();
       l.timer = setTimeout(l.flush, l.said ? PAUSE_MS : PAUSE_MS * 4); // the translation comes some seconds after the words
