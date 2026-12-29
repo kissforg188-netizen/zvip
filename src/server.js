@@ -222,7 +222,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
   if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus, app.db)).catch((error) => console.error('bench', error));
-  import('./grant.js').then((m) => m.grant(app)).catch((error) => console.error('grant', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
