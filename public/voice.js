@@ -71,15 +71,19 @@ export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoi
 export const fits = (voice, male) => (male ? !FEMALE.test(voice.name) && MALE.test(voice.name) : FEMALE.test(voice.name));
 
 export class CallAudio {
-  constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {} }) {
-    Object.assign(this, { onSentence, onPlaying, onWaiting, onSound, peerUntil: 0, muted: false, playing: false, queue: Promise.resolve(), closed: false });
-    // The real voice is only sent while its owner speaks, so two phones never echo each other.
-    this.onTalking = (on) => { if (this.live) this.live.enabled = on; onTalking(on); };
+  // onBlocked(true): the phone keeps the sound system stopped, and only a tap can start it (see wake).
+  constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {}, onBlocked = () => {} }) {
+    Object.assign(this, { onSentence, onTalking, onPlaying, onWaiting, onSound, onBlocked, peerUntil: 0, muted: false, busy: false, queue: Promise.resolve(), closed: false, blocks: 0, blocked: false, turns: 0, mic: 0, real: 0, played: 0 });
+    try { navigator.audioSession.type = 'play-and-record'; } catch { /* only Safari has it */ }
     // Phones only allow sound that a tap started: this constructor must run inside a tap.
     this.context = new AudioContext();
-    this.context.resume();
+    this.context.resume().catch(() => {});
     if (canSpeak) { speechSynthesis.getVoices(); speechSynthesis.speak(new SpeechSynthesisUtterance('')); }
   }
+  // While translated speech plays the microphone is closed, so the phone never translates itself.
+  get playing() { return this.busy; }
+  set playing(on) { this.busy = on; this.openMic(); }
+  openMic() { if (this.live) this.live.enabled = !this.muted && !this.busy; }
   // Live translation: the microphone is sent all the time, silence too, in pieces of about 120 ms.
   liveTo(send) { this.sendLive = send; this.pieces = []; }
   piece(block) {
@@ -91,7 +95,7 @@ export class CallAudio {
   // The translated voice as it comes: 16-bit sound at 24 kHz, each piece right after the one before.
   playLive(data, text) {
     if (this.closed) return;
-    if (this.context.state !== 'running') this.context.resume().catch(() => {});
+    if (this.context.state !== 'running') return void this.context.resume().catch(() => {}); // see check
     const pcm = new Int16Array(data), sound = this.context.createBuffer(1, pcm.length, 24000), out = sound.getChannelData(0);
     let sum = 0;
     for (let i = 0; i < pcm.length; i++) { out[i] = pcm[i] / 32768; sum += out[i] * out[i]; }
@@ -102,6 +106,7 @@ export class CallAudio {
     this.until = Math.max(now + 0.1, this.until ?? 0);
     source.start(this.until); this.until += sound.duration;
     if (silent) return;
+    this.played += sound.duration;
     if (!this.playing) { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onSound('live translation'); }
     this.onPlaying(text());
     clearTimeout(this.quiet);
@@ -111,22 +116,66 @@ export class CallAudio {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (this.closed) return stream.getTracks().forEach((t) => t.stop());
     this.stream = stream;
-    this.live = stream.getAudioTracks()[0].clone(); this.live.enabled = false;
-    await this.context.audioWorklet.addModule('/recorder-worklet.js');
-    if (this.closed) return;
-    const tap = new AudioWorkletNode(this.context, 'tap', { numberOfOutputs: 0 });
-    this.detector = new SentenceDetector(this.context.sampleRate, this.onSentence, this.onTalking);
-    // While translated speech plays the microphone is ignored, so the phone never translates itself.
-    tap.port.onmessage = ({ data }) => { 
+    this.live = stream.getAudioTracks()[0]; // also what the other phone hears, as in an ordinary call
+    this.openMic();
+    await this.wire();
+    this.seen = 0; this.still = 0;
+    this.guard = setInterval(() => this.check(), 1000);
+  }
+  // Joins the microphone to the sound system.
+  async wire() {
+    const { context } = this;
+    await context.audioWorklet.addModule('/recorder-worklet.js');
+    if (this.closed || context !== this.context) return;
+    const tap = new AudioWorkletNode(context, 'tap', { numberOfOutputs: 0 });
+    this.detector = new SentenceDetector(context.sampleRate, this.onSentence, this.onTalking);
+    tap.port.onmessage = ({ data }) => {
+      if (context !== this.context) return;
+      this.blocks++;
+      for (let i = 0; i < data.length; i += 8) this.mic = Math.max(this.mic, Math.abs(data[i]));
       if (this.sendLive && !this.closed) this.piece(data);
       if (this.muted || this.playing || this.closed) return;
-      // Nor does it while the other person's real voice comes out of the speaker.
+      // Nor does it listen while the other person's real voice comes out of the speaker.
       if (!this.detector.talking && this.hearsPeer()) this.detector.reset(); else this.detector.push(data);
     };
-    this.context.createMediaStreamSource(stream).connect(tap);
+    context.createMediaStreamSource(this.stream).connect(tap);
+    if (this.voice) this.hear(this.voice);
   }
+  // Phones stop the sound system when the microphone opens, another app rings or the screen locks, and then
+  // nothing is heard or sent. Looked at every second: woken up first, then built again, then the person is asked to tap.
+  check() {
+    if (this.closed) return;
+    this.hearsPeer();
+    if (++this.turns % 10 === 0) { // what this phone really picked up and gave out, for finding out why someone hears nothing
+      this.onSound(`10 s: microphone ${this.mic.toFixed(3)}, real voice in ${this.real.toFixed(3)}, translation played ${this.played.toFixed(1)} s, sound ${this.context.state}`);
+      this.mic = this.real = this.played = 0;
+    }
+    const moving = this.blocks > this.seen;
+    this.seen = this.blocks;
+    if (moving) {
+      if (this.still) this.onSound(`sound system runs again (${this.context.sampleRate} Hz)`);
+      this.still = 0;
+      if (this.blocked) { this.blocked = false; this.onBlocked(false); }
+      return;
+    }
+    this.still++;
+    if (this.still === 1) this.onSound(`sound system is ${this.context.state}, microphone ${this.live.readyState}${this.live.muted ? ' muted' : ''}`);
+    this.context.resume().catch(() => {});
+    if (this.still === 2 || this.still % 10 === 0) this.renew();
+    if (this.still >= 3 && !this.blocked) { this.blocked = true; this.onSound('needs a tap'); this.onBlocked(true); }
+  }
+  renew() {
+    const old = this.context;
+    this.context = new AudioContext(); this.until = 0;
+    this.context.resume().catch(() => {});
+    old.close().catch(() => {});
+    return this.wire().catch((error) => this.onSound(`rebuild failed: ${error.message}`));
+  }
+  // Runs inside a tap.
+  wake() { this.still = 0; return this.renew(); }
   // The other person's real voice, played by the page itself. Here it is only measured.
   hear(stream) {
+    this.voice = stream;
     this.peer?.disconnect();
     this.peer = this.context.createMediaStreamSource(stream);
     this.meter = this.context.createAnalyser(); this.meter.fftSize = 1024;
@@ -136,12 +185,14 @@ export class CallAudio {
   hearsPeer() {
     if (!this.meter) return false;
     this.meter.getFloatTimeDomainData(this.level);
-    if (Math.sqrt(this.level.reduce((sum, s) => sum + s * s, 0) / this.level.length) > 0.006) this.peerUntil = performance.now() + 350;
+    const loud = Math.sqrt(this.level.reduce((sum, s) => sum + s * s, 0) / this.level.length);
+    this.real = Math.max(this.real, loud);
+    if (loud > 0.006) this.peerUntil = performance.now() + 350;
     return performance.now() < this.peerUntil;
   }
   mute(on) {
     if (on && this.detector?.talking) this.detector.finish();
-    this.muted = on;
+    this.muted = on; this.openMic();
     this.detector?.reset();
   }
   // Says one translated sentence. `phone`: 'any' uses the phone's own voice, which starts at once, 'fitting' only
@@ -231,8 +282,8 @@ export class CallAudio {
     this.closed = true; clearTimeout(this.quiet);
     this.stopPlaying?.();
     if (canSpeak) speechSynthesis.cancel();
+    clearInterval(this.guard);
     this.stream?.getTracks().forEach((t) => t.stop());
-    this.live?.stop();
-    this.context.close();
+    this.context.close().catch(() => {});
   }
 }

@@ -1,8 +1,8 @@
 // Video and the speaker's real voice between the two phones of a call. They go straight from phone to phone; the server only passes the first messages on.
 export class Camera {
   // polite: gives way when both phones make an offer at the same moment. Exactly one side is polite.
-  constructor({ polite, iceServers, send, onChange, onFailed, onVoice }) {
-    Object.assign(this, { polite, iceServers, send, onChange, onFailed, onVoice, started: false, on: false, peerOn: false, facing: 'user', closed: false, tries: 0, work: Promise.resolve() });
+  constructor({ polite, iceServers, send, onChange, onFailed, onVoice, onLink = () => {}, onEar = () => {} }) {
+    Object.assign(this, { polite, iceServers, send, onChange, onFailed, onVoice, onLink, onEar, started: false, on: false, peerOn: false, facing: 'user', closed: false, tries: 0, got: {}, work: Promise.resolve() });
     this.mine = this.view(); this.theirs = this.view();
     this.ear = new Audio(); this.ear.autoplay = true;
     send({ joined: true });
@@ -25,7 +25,7 @@ export class Camera {
     };
     pc.ontrack = () => this.collect();
     pc.onsignalingstatechange = () => this.collect();
-    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.again(); if (pc.connectionState === 'connected') this.tries = 0; };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.again(); if (pc.connectionState === 'connected') this.tries = 0; if (/connected|failed/.test(pc.connectionState)) this.onLink(pc.connectionState); };
     return pc;
   }
   // Takes what the other phone sends. Asked for after every step, because Chrome does not always announce
@@ -35,7 +35,8 @@ export class Camera {
     for (const { receiver: { track }, currentDirection } of this.pc.getTransceivers()) {
       if (!/recv/.test(currentDirection)) continue;
       const voice = track.kind === 'audio', player = voice ? this.ear : this.theirs;
-      if (player.srcObject?.getTracks()[0] === track) continue;
+      if (player.srcObject && this.got[track.kind] === track.id) continue;
+      this.got[track.kind] = track.id;
       player.srcObject = new MediaStream([track]);
       this.play(); this.onChange();
       if (voice) this.onVoice(player.srcObject);
@@ -60,7 +61,7 @@ export class Camera {
   }
   reset() {
     clearTimeout(this.watch);
-    this.pc?.close(); this.pc = null; this.sender = null; this.peerOn = false; this.started = this.added = this.offering = false;
+    this.pc?.close(); this.pc = null; this.sender = null; this.peerOn = false; this.started = this.added = this.offering = false; this.got = {};
     this.theirs.srcObject = this.ear.srcObject = null;
   }
   // The two phones could not reach each other: both start over, twice at most.
@@ -69,7 +70,7 @@ export class Camera {
     if (this.tries++ >= 2) return this.onFailed(this.on || this.peerOn);
     this.reset(); this.send({ joined: true });
   }
-  // The microphone's own track. It is only open while its owner is speaking.
+  // The microphone's own track.
   speakWith(track) {
     if (this.voice === track) return;
     this.voice = track;
@@ -106,7 +107,10 @@ export class Camera {
     await this.sender?.replaceTrack(track);
     this.play(); this.onChange();
   }
-  play() { for (const v of [this.mine, this.theirs, this.ear]) if (v.srcObject) v.play().catch(() => {}); }
+  play() {
+    for (const v of [this.mine, this.theirs]) if (v.srcObject) v.play().catch(() => {});
+    if (this.ear.srcObject) this.ear.play().then(() => this.onEar(true), (error) => { if (error.name === 'NotAllowedError') this.onEar(false); }); // only a tap may start it
+  }
   // Messages are handled one at a time, in the order they came.
   receive(data) {
     this.work = this.work.then(() => this.closed ? null : this.handle(data)).catch((error) => console.error('camera', error));

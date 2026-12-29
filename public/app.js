@@ -325,7 +325,10 @@ function drawCall() {
   else if (audio?.muted) { label = t('st_muted'); text = ''; }
   box.style.background = who ? lang(who.lang).color : '#2A3745';
   box.style.color = who ? lang(who.lang).ink : '#FFFFFF';
-  box.replaceChildren(h('div', { class: 'label' }, label, moving && wave()), h('div', { class: 'said' }, text));
+  if (audio?.blocked || state.deaf) { // this phone is silent and sends nothing until it is tapped
+    box.style.background = '#F4B62B'; box.style.color = '#16202B';
+    box.replaceChildren(h('div', { class: 'label' }, t('sound_off')), h('button', { class: 'big', onclick: () => { audio?.wake(); camera?.play(); } }, t('sound_tap')));
+  } else box.replaceChildren(h('div', { class: 'label' }, label, moving && wave()), h('div', { class: 'said' }, text));
   const lines = document.querySelector('#lines');
   lines.replaceChildren(...state.lines.map((m) => h('p', {}, h('strong', {}, m.senderId === me.id ? t('you') : peer.name), ' ', reading(m).main)));
   lines.scrollTop = lines.scrollHeight;
@@ -386,13 +389,16 @@ function signal(data) {
   if (call?.status !== 'active') return;
   signals = signals.then(() => state.call?.id === call.id && api(`/calls/${call.id}/signal`, { method: 'POST', body: data })).catch(() => {});
 }
+const phoneKind = /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'computer';
 function openCamera(call) {
   camera?.close();
   state.peerTalking = false;
   camera = new Camera({
     polite: call.callerId !== me.id, iceServers: info.iceServers, send: signal,
     onChange: () => { drawVideo(); drawCall(); }, onFailed: (seen) => { signal({ sound: 'no live voice' }); if (seen) say(t('cam_failed')); },
-    onVoice: (stream) => { audio?.hear(stream); signal({ sound: 'live voice connected' }); },
+    onVoice: (stream) => { audio?.hear(stream); signal({ sound: `real voice track (${phoneKind})` }); },
+    onEar: (ok) => { if (state.deaf === !ok) return; state.deaf = !ok; signal({ sound: ok ? 'real voice plays' : 'real voice needs a tap' }); drawCall(); },
+    onLink: (now) => signal({ sound: `link between phones ${now}` }),
   });
   if (audio?.live) camera.speakWith(audio.live);
 }
@@ -405,13 +411,14 @@ const sendSound = (pcm) => { if (state.call?.status === 'active' && socket?.read
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
-  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {} });
+  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {}, deaf: null });
   audio = new CallAudio({
     onSentence: (wav) => { if (state.call?.status === 'active' && !state.call.live) api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
     onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
     onPlaying: (text) => { state.playing = text; if (camera) camera.ear.volume = text ? 0.25 : 1; drawCall(); },
     onWaiting: (n, text) => { if (n > 0) state.waiting.push(text); else state.waiting.shift(); drawCall(); },
     onSound: (sound) => signal({ sound }),
+    onBlocked: () => drawCall(),
   });
 }
 // Keep the screen on during a call: a sleeping phone stops its microphone.
@@ -440,7 +447,7 @@ function ring(on, waiting = false) {
   once();
   ringer = setInterval(once, waiting ? 4000 : 2000);
 }
-const listen = () => audio.listen().then(() => { if (audio?.live) camera?.speakWith(audio.live); }).catch((error) => { console.error(error); say(t('mic_blocked')); });
+const listen = () => audio.listen().then(() => { if (audio?.live) camera?.speakWith(audio.live); }).catch((error) => { console.error(error); signal({ sound: `no microphone: ${error.name} ${error.message}` }); say(t('mic_blocked')); });
 async function startCall(roomId) {
   if (state.call) return;
   openAudio(); // inside the tap, before anything is awaited
