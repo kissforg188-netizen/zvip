@@ -11,8 +11,8 @@ export function createLive({ key, models, url }, { log = console.log, readyMs = 
       const ws = new WebSocket(`${url}?key=${encodeURIComponent(key)}`);
       let ready = false;
       const late = setTimeout(() => { reject(new Error('no answer')); ws.terminate(); }, readyMs);
-      ws.on('open', () => ws.send(JSON.stringify({ setup: { model: `models/${model}`, generationConfig: {
-        responseModalities: ['AUDIO'], inputAudioTranscription: {}, outputAudioTranscription: {},
+      ws.on('open', () => ws.send(JSON.stringify({ setup: { model: `models/${model}`, inputAudioTranscription: {}, outputAudioTranscription: {}, generationConfig: {
+        responseModalities: ['AUDIO'],
         translationConfig: { targetLanguageCode: to, echoTargetLanguage: false },
       } } })));
       ws.on('message', (raw) => {
