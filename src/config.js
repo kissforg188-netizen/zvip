@@ -72,7 +72,7 @@ export function loadConfig(env = process.env) {
       freeTextsPerDay: num(env, 'FREE_TEXTS_PER_DAY', 100),
       starterCredit: baht(num(env, 'STARTER_CREDIT', 10)),
     },
-    dailyCostCap: baht(num(env, 'DAILY_COST_CAP', 50)),
+    dailyCostCap: baht(num(env, 'DAILY_COST_CAP', 200)),
     // How the two phones find each other for video. Some mobile networks also need a TURN server here.
     iceServers: JSON.parse(env.ICE_SERVERS || '[{"urls":"stun:stun.l.google.com:19302"}]'),
     ringSeconds: 60, // long enough to open the app from a notification
