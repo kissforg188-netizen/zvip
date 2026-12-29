@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 // Google Live Translate: sound goes in while someone speaks, the translated voice and both texts come back.
 // Docs: https://ai.google.dev/gemini-api/docs/live-api/live-translate
 // In: 16-bit mono PCM at 16 kHz. Out: the same at 24 kHz. One line translates one speaker into one language.
-export function createLive({ key, models, url }, { log = console.log, readyMs = 8000 } = {}) {
+export function createLive({ key, models, url }, { log = console.log, readyMs = 8000, setup = {} } = {}) {
   let first = 0; // the model that worked last
 
   function connect(model, to, on) {
@@ -11,7 +11,7 @@ export function createLive({ key, models, url }, { log = console.log, readyMs = 
       const ws = new WebSocket(`${url}?key=${encodeURIComponent(key)}`);
       let ready = false;
       const late = setTimeout(() => { reject(new Error('no answer')); ws.terminate(); }, readyMs);
-      ws.on('open', () => ws.send(JSON.stringify({ setup: { model: `models/${model}`, inputAudioTranscription: {}, outputAudioTranscription: {}, generationConfig: {
+      ws.on('open', () => ws.send(JSON.stringify({ setup: { model: `models/${model}`, inputAudioTranscription: {}, outputAudioTranscription: {}, ...setup, generationConfig: {
         responseModalities: ['AUDIO'],
         translationConfig: { targetLanguageCode: to, echoTargetLanguage: false },
       } } })));
