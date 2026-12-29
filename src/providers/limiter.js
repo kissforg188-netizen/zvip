@@ -15,3 +15,13 @@ export function createLimiter(perMinute, { maxWaitMs = 8000, now = Date.now } = 
     }
   };
 }
+
+// At most `size` jobs at once; the rest wait in line.
+export function createGate(size) {
+  const waiting = [];
+  let busy = 0;
+  return async function pass(job) {
+    if (busy >= size) await new Promise((r) => waiting.push(r)); else busy++;
+    try { return await job(); } finally { const next = waiting.shift(); if (next) next(); else busy--; }
+  };
+}

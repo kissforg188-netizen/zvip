@@ -101,6 +101,10 @@ run('strangers cannot read, write, call, answer or delete', {}, async ({ pair, p
   assert.equal((await a.req('POST', `/api/calls/${call.id}/answer`)).status, 403);
   assert.equal((await b.req('POST', `/api/calls/${call.id}/answer`)).status, 200);
   assert.equal((await x.req('POST', `/api/calls/${call.id}/speech?id=12345678`, wav())).status, 404);
+  assert.equal((await x.req('POST', `/api/calls/${call.id}/signal`, { talking: true })).status, 404);
+  await a.req('POST', `/api/calls/${call.id}/signal`, { talking: true });
+  assert.deepEqual((await b.until((e) => e.type === 'signal')).data, { talking: true });
+  assert.ok(!a.events.some((e) => e.type === 'signal'));
   assert.equal((await request(null, 'GET', '/api/rooms')).status, 401);
   assert.equal((await a.req('POST', '/api/invites', {}, { Origin: 'https://evil.example' })).status, 403);
   assert.equal((await request(null, 'GET', '/..%2fpackage.json')).status, 404);

@@ -105,5 +105,12 @@
   "call_voice": "Voice you hear on calls",
   "voice_phone": "Phone voice (fast)",
   "voice_studio": "Male or female voice (slower)",
-  "call_voice_hint": "The phone's own voice starts at once but may not match the speaker's gender. The other matches it but takes about 6 to 8 seconds longer a sentence."
+  "call_voice_hint": "The phone's own voice starts at once but may not match the speaker's gender. The other matches it but takes about 6 to 8 seconds longer a sentence.",
+  "st_peer": "{name} is talking",
+  "cam_on": "Camera on",
+  "cam_off": "Camera off",
+  "cam_flip": "Switch camera",
+  "cam_wait": "Their camera is off",
+  "cam_blocked": "Camera unavailable. Allow it in your browser settings.",
+  "cam_failed": "This network cannot connect video. Try Wi-Fi. Translated speech still works."
 }

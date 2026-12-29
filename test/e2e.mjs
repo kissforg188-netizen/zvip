@@ -27,7 +27,7 @@ const app = await start({ SIGNUP_CODE: 'demo' });
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${mic}`] });
 const problems = [];
 async function phone(name, locale, device, agent = '') {
-  const context = await browser.newContext({ ...devices[device], userAgent: devices[device].userAgent + agent, locale, permissions: ['microphone'] });
+  const context = await browser.newContext({ ...devices[device], userAgent: devices[device].userAgent + agent, locale, permissions: ['microphone', 'camera'] });
   const page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|status of 409/.test(m.text() + m.location().url)) problems.push(`${name}: ${m.text()}`); });
@@ -91,10 +91,22 @@ try {
   await thai.getByRole('button', { name: 'ปิดไมค์' }).click();
   await thai.getByRole('button', { name: 'เปิดไมค์' }).waitFor();
 
+  // cameras: one side first, then both; each phone must really receive moving pictures
+  const seeing = (page) => page.waitForFunction(() => { const v = document.querySelector('#video > video'); return v && v.videoWidth > 0 && v.currentTime > 0.5; }, null, { timeout: 20000 });
+  await thai.getByRole('button', { name: 'เปิดกล้อง' }).click();
+  await seeing(korean);
+  await korean.getByRole('button', { name: '카메라 켜기' }).click();
+  await seeing(thai); await seeing(korean);
+  await thai.shot('8b-camera-thai'); await korean.shot('8c-camera-korean');
+  await thai.getByRole('button', { name: 'ปิดกล้อง' }).click();
+  await korean.getByText('상대방이 아직 카메라를 켜지 않았어요').waitFor();
+
   // the Korean phone loses its page and comes back into the same call
   await korean.reload();
   await korean.getByRole('button', { name: '다시 참여' }).click();
   await korean.locator('#status').waitFor();
+  await thai.getByRole('button', { name: 'เปิดกล้อง' }).click();
+  await seeing(korean); // video connects again after coming back
 
   await thai.getByRole('button', { name: 'วางสาย' }).click();
   await thai.getByText('คุยกับ 민지 1 นาที').waitFor();

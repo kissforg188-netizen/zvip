@@ -53,3 +53,10 @@ input,textarea{width:100%;min-height:52px;border:2px solid var(--edge);border-ra
 @media (prefers-reduced-motion:reduce){.wave i{animation:none}}
 .steps{margin:0;padding-left:24px;display:flex;flex-direction:column;gap:12px}
 .code{font-size:28px;font-weight:600;letter-spacing:.08em;user-select:all}.code:empty{display:none}
+.video{position:relative;flex:none;height:38dvh;border-radius:24px;overflow:hidden;background:#0B1118;display:grid;place-items:center;text-align:center}
+.video>video{width:100%;height:100%;object-fit:cover;min-height:0;border-radius:24px}
+.video .own{position:absolute;right:12px;bottom:12px;width:84px;height:112px;min-height:0;padding:0;border-radius:16px;overflow:hidden;border:2px solid #fff;background:#2A3745}
+.video .own video{width:100%;height:100%;object-fit:cover}.mirror{transform:scaleX(-1)}
+.dark .pair button{padding:8px 10px;white-space:nowrap}.status{flex:none}
+.page.seeing{gap:12px;padding:calc(14px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom))}.seeing .lines{flex-basis:56px}.seeing .status{min-height:0;padding:12px 18px;gap:4px}.seeing .status .said{font-size:18px}
+@media (max-height:640px){.seeing>.person,.seeing .wave{display:none}.seeing .video{height:34dvh}.seeing .status .label{min-height:0}.seeing .status .said{font-size:16px;line-height:1.35}}

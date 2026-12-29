@@ -17,7 +17,7 @@ const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-  'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
+  'Permissions-Policy': 'microphone=(self), camera=(self), geolocation=()',
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
@@ -57,7 +57,7 @@ export async function startServer(config, { provider } = {}) {
   const tries = new Map(); // signups per address in the last ten minutes
   setInterval(() => tries.clear(), 600_000).unref();
 
-  const view = { languages, demo: ai.name === 'mock', prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
+  const view = { languages, demo: ai.name === 'mock', iceServers: config.iceServers, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
 
   async function api(req, res, url) {
     const path = url.pathname.slice(4);
@@ -114,13 +114,14 @@ export async function startServer(config, { provider } = {}) {
     }
     if (m === 'POST' && (match = /^\/messages\/([\w-]{36})\/retry$/.exec(path))) return send(await service.retryText(user.id, match[1]));
     if (m === 'POST' && (match = /^\/rooms\/([\w-]{36})\/call$/.exec(path))) return send(await service.startCall(user.id, match[1]));
-    if ((match = /^\/calls\/([\w-]{36})\/(answer|end|speech|voice|messages)$/.exec(path))) {
+    if ((match = /^\/calls\/([\w-]{36})\/(answer|end|speech|voice|signal|messages)$/.exec(path))) {
       if (m === 'POST' && match[2] === 'answer') return send(await service.answerCall(user.id, match[1]));
       if (m === 'POST' && match[2] === 'end') { await service.hangUp(user.id, match[1]); return send({}); }
       if (m === 'POST' && match[2] === 'speech') {
         await service.utterance(user.id, match[1], await readBody(req, 1_100_000), url.searchParams.get('id'));
         return send({}, 202);
       }
+      if (m === 'POST' && match[2] === 'signal') { await service.signal(user.id, match[1], await readJson(req)); return send({}); }
       if (m === 'POST' && match[2] === 'voice') return send({ url: await service.voiceMessage(user.id, match[1], String((await readJson(req)).messageId ?? '')) });
       if (m === 'DELETE' && match[2] === 'messages') { await service.deleteCallMessages(user.id, match[1]); return send({}); }
     }

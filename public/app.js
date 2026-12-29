@@ -1,9 +1,10 @@
+import { Camera } from './camera.js';
 import { CallAudio } from './voice.js';
 
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: null, stages: {}, lines: [], spoken: new Set(), online: true };
-let me, info, words = {}, fallback = {}, socket, audio, noticeTimer;
+let me, info, words = {}, fallback = {}, socket, audio, camera, noticeTimer;
 const inviteToken = /^\/i\/([\w-]+)/.exec(location.pathname)?.[1];
 
 // Chrome offers installing through this event; iPhone has no such event, only the share menu.
@@ -31,6 +32,7 @@ const ICONS = {
   end: 'M3 14c5-5 13-5 18 0l-2.5 2.5-3.5-1.5v-3a11 11 0 0 0-6 0v3l-3.5 1.5z',
   send: 'M12 19V5M6 11l6-6 6 6', back: 'M15 5l-7 7 7 7',
   mic: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',
+  camera: 'M3 7h11v10H3zM14 11l7-4v10l-7-4',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
 };
 function icon(name) {
@@ -211,8 +213,11 @@ const screens = {
     const { peer } = room(state.call.roomId);
     return h('div', { class: 'page dark' },
       h('div', { class: 'person', css: { border: '0', padding: '0' } }, face(peer), h('div', { class: 'grow' }, h('h1', { class: 'name' }, peer.name), h('p', { class: 'soft' }, t('incoming_hint', { lang: lang(me.lang).native })))),
+      h('div', { class: 'video', id: 'video', hidden: true }),
       h('div', { class: 'status', id: 'status', role: 'status' }), h('div', { class: 'lines', id: 'lines' }),
-      h('button', { id: 'mute', css: { color: '#16202B' }, onclick: () => { audio?.mute(!audio.muted); drawCall(); } }),
+      h('div', { class: 'pair' },
+        h('button', { id: 'mute', css: { color: '#16202B' }, onclick: () => { audio?.mute(!audio.muted); drawCall(); } }),
+        h('button', { id: 'camera', css: { color: '#16202B' }, onclick: act(toggleCamera) })),
       h('button', { class: 'red', onclick: act(endCall) }, icon('end'), t('hang_up')));
   },
   after() {
@@ -260,7 +265,7 @@ function go(view, extra = {}) {
   root.style.setProperty('--mine', me ? lang(me.lang).color : '#F4B62B');
   root.style.setProperty('--mine-ink', me ? lang(me.lang).ink : '#16202B');
   if (view === 'chat') drawMessages(true);
-  if (view === 'call') drawCall();
+  if (view === 'call') { drawCall(); drawVideo(); }
 }
 function drawMessages(toEnd) {
   const log = document.querySelector('#log');
@@ -287,6 +292,7 @@ function drawCall() {
   if (state.playing) { label = t('st_play', { name: peer.name }); text = state.playing; who = peer; moving = true; }
   else if (state.talking) { label = t('st_talk'); text = '…'; who = me; moving = true; }
   else if (state.stages[peer.id] === 'translating' || state.stages[me.id] === 'translating') { label = t('st_translate'); text = '…'; }
+  else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = '…'; who = peer; moving = true; }
   else if (audio?.muted) { label = t('st_muted'); text = ''; }
   box.style.background = who ? lang(who.lang).color : '#2A3745';
   box.style.color = who ? lang(who.lang).ink : '#FFFFFF';
@@ -295,6 +301,17 @@ function drawCall() {
   lines.replaceChildren(...state.lines.map((m) => h('p', {}, h('strong', {}, m.senderId === me.id ? t('you') : peer.name), ' ', reading(m).main)));
   lines.scrollTop = lines.scrollHeight;
   document.querySelector('#mute').replaceChildren(icon('mic'), t(audio?.muted ? 'unmute' : 'mute'));
+  document.querySelector('#camera').replaceChildren(icon('camera'), t(camera?.on ? 'cam_off' : 'cam_on'));
+}
+function drawVideo() {
+  const box = document.querySelector('#video');
+  if (!box || !camera) return;
+  const own = camera.on && h('button', { class: 'own', 'aria-label': t('cam_flip'), title: t('cam_flip'), onclick: act(() => camera.flip()) }, camera.mine);
+  box.hidden = !camera.on && !camera.peerOn;
+  camera.mine.className = camera.facing === 'user' ? 'mirror' : '';
+  box.replaceChildren(...[camera.peerOn ? camera.theirs : h('p', { class: 'soft' }, t('cam_wait')), own].filter(Boolean));
+  document.querySelector('.page').classList.toggle('seeing', !box.hidden);
+  camera.play();
 }
 
 // ---- actions ----
@@ -333,13 +350,34 @@ async function sendInvite() {
   await navigator.clipboard.writeText(url);
   say(t('copied'));
 }
+// Sent one after another, because their order matters.
+let signals = Promise.resolve();
+function signal(data) {
+  const { call } = state;
+  if (call?.status !== 'active') return;
+  signals = signals.then(() => state.call?.id === call.id && api(`/calls/${call.id}/signal`, { method: 'POST', body: data })).catch(() => {});
+}
+function openCamera(call) {
+  camera?.close();
+  state.peerTalking = false;
+  camera = new Camera({
+    polite: call.callerId !== me.id, iceServers: info.iceServers, send: signal,
+    onChange: () => { drawVideo(); drawCall(); }, onFailed: () => say(t('cam_failed')),
+  });
+  signal({ joined: true });
+}
+async function toggleCamera() {
+  if (!camera) return;
+  if (camera.on) return camera.stop();
+  try { await camera.start(); } catch (error) { console.warn(error); say(t('cam_blocked')); }
+}
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
   Object.assign(state, { talking: false, playing: null, stages: {} });
   audio = new CallAudio({
     onSentence: (wav) => { if (state.call?.status === 'active') api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
-    onTalking: (on) => { state.talking = on; drawCall(); },
+    onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
     onPlaying: (text) => { state.playing = text; drawCall(); },
   });
 }
@@ -380,7 +418,7 @@ async function joinCall(answering) {
   openAudio();
   try {
     if (answering) onCall(await api(`/calls/${state.call.id}/answer`, { method: 'POST' }));
-    else { state.lines = await api(`/rooms/${state.call.roomId}/messages?call=${state.call.id}`); go('call'); }
+    else { state.lines = await api(`/rooms/${state.call.roomId}/messages?call=${state.call.id}`); go('call'); openCamera(state.call); }
     if (audio) await listen();
   } catch (error) { audio?.close(); audio = null; explain(error.code); }
 }
@@ -396,11 +434,13 @@ async function onCall(call) {
     state.call = call;
     if (fresh) state.lines = [];
     if (call.status === 'ringing') { if (fresh) { go(call.callerId === me.id ? 'ringing' : 'incoming'); if (call.callerId !== me.id) ring(true); } } else if (fresh || was !== 'active') go(audio ? 'call' : 'rejoin');
+    if (call.status === 'active' && audio && (fresh || was !== 'active' || !camera)) openCamera(call);
     return;
   }
   if (state.call?.id !== call.id) return;
   state.call = null;
   audio?.close(); audio = null;
+  camera?.close(); camera = null;
   wake?.release(); wake = null;
   if (['no_credit', 'dropped'].includes(call.reason)) say(t(`r_${call.reason}`));
   if (call.callerId === me.id && call.reason === 'declined') say(t('r_declined'));
@@ -444,6 +484,10 @@ const handlers = {
     if (state.view === 'contacts') go('contacts');
   },
   stage: ({ callId, speakerId, stage }) => { if (state.call?.id === callId) { state.stages[speakerId] = stage; drawCall(); } },
+  signal: ({ callId, data }) => {
+    if (state.call?.id !== callId || !camera) return;
+    if ('talking' in data) { state.peerTalking = data.talking; drawCall(); } else { if (data.joined) state.peerTalking = false; camera.receive(data); }
+  },
   call: ({ call }) => onCall(call),
   call_deleted: ({ callId, roomId }) => {
     state.messages = state.messages.filter((m) => m.callId !== callId);

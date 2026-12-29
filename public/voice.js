@@ -101,6 +101,7 @@ export class CallAudio {
     const early = voice ? null : load(); // made while the sentence before is still playing
     early?.catch(() => {});
     this.queue = this.queue.then(async () => {
+      for (let i = 0; i < 80 && this.detector?.talking && !this.closed; i++) await new Promise((r) => setTimeout(r, 100)); // let me finish my sentence first
       if (this.closed) return;
       const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onPlaying(text); };
       if (voice) {

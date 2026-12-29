@@ -1,6 +1,6 @@
 import { LANGUAGES } from '../languages.js';
 import { AppError } from '../billing.js';
-import { createLimiter } from './limiter.js';
+import { createGate, createLimiter } from './limiter.js';
 
 export function systemPrompt({ from, to, speaker }) {
   return [
@@ -20,6 +20,16 @@ export function userPrompt({ text, context }) {
 export function createMaxPlus(config, fetchImpl = fetch) {
   const { key, speechKey, baseUrl, translateModels, sttModel, ttsModel, voices, jobsPerMinute } = config.maxplus;
   const speechSlot = createLimiter(jobsPerMinute);
+  const speechGate = createGate(3); // MaxPlus refuses a fourth speech job at once
+  // MaxPlus is briefly unavailable now and then. One more try saves the sentence; failed jobs are free.
+  const twice = async (job) => {
+    try { return await job(); } catch (error) {
+      if (!error.passing) throw error;
+      await new Promise((r) => setTimeout(r, 400));
+      return job();
+    }
+  };
+  const failed = (code) => Object.assign(new AppError(code, 502), { passing: true });
   const { cost } = config;
 
   async function call(path, { apiKey, timeout, ...init }) {
@@ -30,23 +40,25 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       });
     } catch (error) {
       console.error('maxplus: request failed', path, error.name);
-      throw new AppError('provider_down', 502);
+      throw failed('provider_down');
     }
     if (!res.ok) {
       console.error('maxplus: error', path, res.status, (await res.text()).slice(0, 300));
-      throw new AppError(res.status === 429 ? 'busy' : 'provider_error', 502);
+      if (res.status === 429 || res.status >= 500) throw failed(res.status === 429 ? 'busy' : 'provider_error');
+      throw new AppError('provider_error', 502);
     }
     return res;
   }
 
-  async function speechJob(init) {
+  const speechJob = (init) => twice(() => speechGate(() => runSpeechJob(init)));
+  async function runSpeechJob(init) {
     await speechSlot();
     const res = await call('/v1/speech/generations', { apiKey: speechKey, timeout: 30_000, method: 'POST', ...init });
     // A slow job is kept alive with leading spaces, which JSON.parse ignores.
     const task = JSON.parse(await res.text());
     if (task.status !== 'completed') {
       console.error('maxplus: speech job', task.status, JSON.stringify(task.error ?? '').slice(0, 300));
-      throw new AppError('provider_error', 502);
+      throw failed('provider_error');
     }
     return task;
   }
@@ -74,14 +86,14 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       const claude = model.startsWith('claude');
       const system = systemPrompt(req);
       const user = { role: 'user', content: userPrompt(req) };
-      const res = await call(claude ? '/v1/messages' : '/v1/chat/completions', {
-        apiKey: key, timeout: 20_000, method: 'POST',
+      const res = await twice(() => call(claude ? '/v1/messages' : '/v1/chat/completions', {
+        apiKey: key, timeout: 12_000, method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(claude && { 'anthropic-version': '2023-06-01' }) },
         body: JSON.stringify(claude
           // Thinking first makes a one-line translation about a second slower and no better.
           ? { model, max_tokens: 2000, system, messages: [user], ...(model.startsWith('claude-sonnet-5-5') && { thinking: { type: 'between_tools' }, output_config: { effort: 'low' } }) }
           : { model, max_tokens: 2000, messages: [{ role: 'system', content: system }, user] }),
-      }).catch((error) => { picked.until = 0; throw error; });
+      })).catch((error) => { picked.until = 0; throw error; });
       const data = await res.json();
       const text = (claude
         ? (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('')

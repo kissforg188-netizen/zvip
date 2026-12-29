@@ -250,6 +250,14 @@ export function createService({ db, billing, provider, config, push }) {
     await endCall(callId, c.status === 'ringing' ? (c.caller_id === userId ? 'cancelled' : 'declined') : 'hangup');
   }
 
+  // Passes a small message from one phone of a call to the other: who is talking, and how to connect video.
+  async function signal(userId, callId, data) {
+    const c = live.has(callId) && await one("SELECT room_id FROM calls WHERE id=$1 AND status='active'", [callId]);
+    if (!c) throw new AppError('call_over', 409);
+    const people = await roomFor(userId, c.room_id);
+    broadcast(people.filter((p) => p.id !== userId), { type: 'signal', callId, data });
+  }
+
   // One spoken sentence: speech to text, then translate. The listener's phone says it, or asks for a voice.
   async function utterance(userId, callId, wav, clientId) {
     const c = await one("SELECT * FROM calls WHERE id=$1 AND status='active'", [callId]);
@@ -363,7 +371,7 @@ export function createService({ db, billing, provider, config, push }) {
   return {
     signup, userByToken, createDeviceCode, useDeviceCode, updateProfile, createInvite, inviteInfo, acceptInvite,
     listRooms, listMessages, sendText, retryText,
-    startCall, answerCall, hangUp, utterance, voiceMessage, getAudio, deleteCallMessages, onOffline, onOnline,
+    startCall, answerCall, hangUp, signal, utterance, voiceMessage, getAudio, deleteCallMessages, onOffline, onOnline,
     idle: async () => { while (running.size) await Promise.all(running); },
     // Calls cannot survive a restart: their timers are gone. Minutes already used stay billed.
     recover: async () => {

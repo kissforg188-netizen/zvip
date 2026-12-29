@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { loadConfig } from '../src/config.js';
 import { detectLanguage } from '../src/languages.js';
 import { createMaxPlus } from '../src/providers/maxplus.js';
-import { createLimiter } from '../src/providers/limiter.js';
+import { createGate, createLimiter } from '../src/providers/limiter.js';
 import { wavSeconds } from '../src/service.js';
 import { SentenceDetector, findVoice } from '../public/voice.js';
 import { wav } from './helpers.js';
@@ -61,6 +61,25 @@ test('the phone voice speaks the language, and the right gender when its name te
   assert.equal(findVoice('ko', true, voices).name, 'Microsoft InJoon');
   assert.equal(findVoice('ko', false, voices).name, 'Microsoft Heami');
   assert.equal(findVoice('th', false, voices), null);
+});
+
+test('a sentence survives a passing failure, and a refused request is not repeated', async () => {
+  const seen = [];
+  const make = (statuses) => createMaxPlus(loadConfig({ MAXPLUS_API_KEY: 'k', TRANSLATE_MODEL: 'claude-sonnet-5-5' }), async (url) => {
+    const status = statuses.shift(); seen.push(status);
+    return new Response(JSON.stringify({ status: 'completed', text: 'ดี', content: [{ type: 'text', text: '좋아요' }] }), { status });
+  });
+  assert.equal((await make([429, 200]).transcribe({ audio: wav(1), seconds: 1, lang: 'th' })).text, 'ดี');
+  assert.equal((await make([503, 200]).translate({ text: 'ดี', from: 'th', to: 'ko', speaker: { voice: 'male' }, context: [] })).text, '좋아요');
+  await assert.rejects(make([400]).transcribe({ audio: wav(1), seconds: 1, lang: 'th' }), /provider_error/);
+  assert.deepEqual(seen, [429, 200, 503, 200, 400]);
+});
+
+test('no more than the allowed number of jobs run at once', async () => {
+  const pass = createGate(3);
+  let now = 0, most = 0;
+  await Promise.all(Array.from({ length: 10 }, () => pass(async () => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 2)); now--; })));
+  assert.equal(most, 3);
 });
 
 test('speech is cut into sentences at pauses, and noise alone sends nothing', () => {
