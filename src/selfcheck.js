@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 // With a new key or model, tries one real sentence each way and one spoken round trip, and logs
 // what came back and how long it took. Costs about 0.1 baht and is not repeated once it has passed.
 export async function selfCheck({ db, config, provider, log = console.log }) {
-  const { key, speechKey, translateModel, sttModel, ttsModel, voices } = config.maxplus;
-  const setup = createHash('sha256').update(JSON.stringify([key, speechKey, translateModel, sttModel, ttsModel, voices])).digest('hex');
+  const { key, speechKey, sttModel, ttsModel, voices } = config.maxplus;
+  const translateModel = await provider.translateModel?.();
+  const setup = createHash('sha256').update(JSON.stringify(['v2', key, speechKey, translateModel, sttModel, ttsModel, voices])).digest('hex');
   if ((await db.query('SELECT 1 FROM checks WHERE setup = $1', [setup])).length) return true;
   let ok = true;
   const step = async (name, run) => {

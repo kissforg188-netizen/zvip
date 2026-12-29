@@ -10,7 +10,7 @@ const AUDIO_TTL_MS = 5 * 60_000;
 
 export function createService({ db, billing, provider, config, push }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
-  const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker }
+  const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
   const one = async (sql, params) => (await db.query(sql, params))[0];
   const members = (roomId) => db.query(
@@ -198,7 +198,7 @@ export function createService({ db, billing, provider, config, push }) {
       if (busy.length) throw new AppError('line_busy', 409);
       return (await t.query("INSERT INTO calls(id,room_id,caller_id,status) VALUES($1,$2,$3,'ringing') RETURNING *", [randomUUID(), roomId, userId]))[0];
     });
-    live.set(c.id, { chains: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
+    live.set(c.id, { chains: new Map(), voices: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
     await pushCall(c);
     return callView(c);
   }
@@ -250,7 +250,7 @@ export function createService({ db, billing, provider, config, push }) {
     await endCall(callId, c.status === 'ringing' ? (c.caller_id === userId ? 'cancelled' : 'declined') : 'hangup');
   }
 
-  // One spoken sentence: speech to text, translate, then a voice in the listener's language.
+  // One spoken sentence: speech to text, then translate. The listener's phone says it, or asks for a voice.
   async function utterance(userId, callId, wav, clientId) {
     const c = await one("SELECT * FROM calls WHERE id=$1 AND status='active'", [callId]);
     const state = live.get(callId);
@@ -258,12 +258,12 @@ export function createService({ db, billing, provider, config, push }) {
     const people = await roomFor(userId, c.room_id);
     const seconds = wavSeconds(wav);
     if (!/^[\w-]{8,64}$/.test(clientId ?? '')) throw new AppError('bad_client_id');
-    const previous = state.chains.get(userId) ?? Promise.resolve();
-    const job = previous.then(() => speakJob(c, people, userId, wav, seconds, clientId)); // in order, per speaker
-    state.chains.set(userId, job);
+    // Hearing starts at once, even while the sentence before is still being translated. What follows keeps the order.
+    const job = speakJob(c, people, userId, wav, seconds, clientId, state.chains.get(userId));
+    state.chains.set(userId, job.catch(() => {}));
     track(job);
   }
-  async function speakJob(c, people, userId, wav, seconds, clientId) {
+  async function speakJob(c, people, userId, wav, seconds, clientId, previous) {
     const speaker = people.find((p) => p.id === userId);
     const usage = { userId: c.caller_id, callId: c.id, provider: provider.name };
     const stage = (s) => broadcast(people, { type: 'stage', callId: c.id, speakerId: userId, stage: s });
@@ -271,8 +271,11 @@ export function createService({ db, billing, provider, config, push }) {
     try {
       stage('translating');
       await billing.assertUnderCostCap();
+      const began = Date.now();
       const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
       await billing.recordUsage({ ...heard, ...usage, kind: 'stt', from: speaker.lang });
+      const hearing = Date.now() - began;
+      await previous;
       if (!heard.text) return;
       const [row] = await db.query(
         `INSERT INTO messages(id,room_id,sender_id,call_id,client_id,lang,text,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending')
@@ -280,18 +283,9 @@ export function createService({ db, billing, provider, config, push }) {
       if (!row) return;
       const [message] = await withTranslations([row]);
       shown = message;
-      const done = await translateMessage(message, people, c.caller_id);
-      if (!done) return; // deleted meanwhile
-      for (const listener of people.filter((p) => p.id !== userId)) {
-        const text = done.translations[listener.lang];
-        if (!text) continue; // same language on both ends: nothing to voice
-        const voiced = await provider.speak({ text, voice: speaker.voice, lang: listener.lang });
-        await billing.recordUsage({ ...voiced, ...usage, kind: 'tts', from: speaker.lang, to: listener.lang });
-        const id = randomUUID();
-        audio.set(id, { roomId: c.room_id, data: voiced.audio, mime: voiced.mime });
-        setTimeout(() => audio.delete(id), AUDIO_TTL_MS).unref();
-        push(listener.id, { type: 'audio', callId: c.id, messageId: done.id, url: `/api/audio/${id}` });
-      }
+      const turn = Date.now();
+      await translateMessage(message, people, c.caller_id);
+      console.log(`call: ${seconds.toFixed(1)} s of speech, heard in ${hearing} ms, translated in ${Date.now() - turn} ms`);
     } catch (error) {
       if (!(error instanceof AppError)) console.error('utterance failed', error);
       if (shown) {
@@ -301,8 +295,35 @@ export function createService({ db, billing, provider, config, push }) {
       }
       push(userId, { type: 'error', code: error instanceof AppError ? error.code : 'server_error' });
     } finally {
+      await previous; // a failed sentence must not let the next one overtake
       stage('idle');
     }
+  }
+  // A voice made here in the speaker's gender, for phones that cannot say the language or prefer it.
+  async function voiceMessage(userId, callId, messageId) {
+    const state = live.get(callId);
+    const m = await messageById(messageId);
+    if (!state || !m || m.callId !== callId || m.senderId === userId) throw new AppError('not_found', 404);
+    const people = await roomFor(userId, m.roomId);
+    const { lang } = people.find((p) => p.id === userId);
+    const text = m.translations[lang];
+    if (!text) throw new AppError('not_found', 404);
+    const key = `${messageId}:${lang}`;
+    if (!state.voices.has(key)) {
+      const made = (async () => {
+        await billing.assertUnderCostCap();
+        const c = await one('SELECT caller_id FROM calls WHERE id=$1', [callId]);
+        const voiced = await provider.speak({ text, voice: people.find((p) => p.id === m.senderId).voice, lang });
+        await billing.recordUsage({ ...voiced, userId: c.caller_id, callId, provider: provider.name, kind: 'tts', from: m.lang, to: lang });
+        const id = randomUUID();
+        audio.set(id, { roomId: m.roomId, data: voiced.audio, mime: voiced.mime });
+        setTimeout(() => audio.delete(id), AUDIO_TTL_MS).unref();
+        return `/api/audio/${id}`;
+      })();
+      made.catch(() => state.voices.delete(key));
+      state.voices.set(key, made); // asking twice makes and pays for it once
+    }
+    return state.voices.get(key);
   }
   async function getAudio(userId, id) {
     const a = audio.get(id);
@@ -342,7 +363,7 @@ export function createService({ db, billing, provider, config, push }) {
   return {
     signup, userByToken, createDeviceCode, useDeviceCode, updateProfile, createInvite, inviteInfo, acceptInvite,
     listRooms, listMessages, sendText, retryText,
-    startCall, answerCall, hangUp, utterance, getAudio, deleteCallMessages, onOffline, onOnline,
+    startCall, answerCall, hangUp, utterance, voiceMessage, getAudio, deleteCallMessages, onOffline, onOnline,
     idle: async () => { while (running.size) await Promise.all(running); },
     // Calls cannot survive a restart: their timers are gone. Minutes already used stay billed.
     recover: async () => {

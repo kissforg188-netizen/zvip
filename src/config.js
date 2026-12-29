@@ -23,7 +23,8 @@ export function loadConfig(env = process.env) {
       key: env.MAXPLUS_API_KEY || '',
       speechKey: env.MAXPLUS_SPEECH_KEY || env.MAXPLUS_API_KEY || '',
       baseUrl: 'https://api.maxplus-ai.cc',
-      translateModel: env.TRANSLATE_MODEL || 'claude-sonnet-5-5',
+      // In order of preference: the first one the key's pool offers is used.
+      translateModels: (env.TRANSLATE_MODEL || 'gemini-3.8-flash,claude-sonnet-5-5').split(',').map((s) => s.trim()).filter(Boolean),
       sttModel: env.STT_MODEL || 'gemini-stt',
       ttsModel: env.TTS_MODEL || 'gemini-tts',
       voices: { male: env.VOICE_MALE || 'Orbit', female: env.VOICE_FEMALE || 'Capella' },
@@ -37,6 +38,9 @@ export function loadConfig(env = process.env) {
       ttsMinimum: baht(0.0167),
       inputPerMTok: baht(num(env, 'COST_INPUT_PER_MTOK', 3.93)),
       outputPerMTok: baht(num(env, 'COST_OUTPUT_PER_MTOK', 19.67)),
+      // The least one translation is billed. The "AWS Quick" pool bills Claude about 64,000 tokens a request
+      // whatever its usage field says, measured on the usage page 2026-12-29.
+      translateMinimum: { claude: baht(num(env, 'COST_CLAUDE_MINIMUM', 0.18)), other: baht(num(env, 'COST_TRANSLATE_MINIMUM', 0.025)) },
     },
     // What our users pay.
     price: {

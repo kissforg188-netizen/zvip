@@ -113,10 +113,14 @@ run('a call: speech is heard in the other language, billed to the caller, and de
   assert.equal((await b.req('POST', `/api/rooms/${roomId}/call`)).data.error, 'line_busy');
   await b.req('POST', `/api/calls/${call.id}/answer`);
   assert.equal((await a.req('POST', `/api/calls/${call.id}/speech?id=${crypto.randomUUID()}`, wav())).status, 202);
-  const { url } = await b.until((e) => e.type === 'audio');
+  const { message } = await b.until((e) => e.type === 'message' && e.message.callId === call.id && e.message.status === 'done');
+  const voice = (p) => p.req('POST', `/api/calls/${call.id}/voice`, { messageId: message.id });
+  const [{ data: { url } }, again] = await Promise.all([voice(b), voice(b)]);
+  assert.equal(again.data.url, url, 'one sentence is voiced and paid for once');
+  assert.equal((await voice(a)).status, 404, 'speakers do not hear themselves');
+  assert.equal((await voice(await person('Mal', 'ko'))).status, 404);
   assert.equal((await b.req('GET', url)).res.headers.get('content-type'), 'audio/wav');
   assert.equal((await (await person('Eve', 'ko')).req('GET', url)).status, 404);
-  assert.ok(!a.events.some((e) => e.type === 'audio'));
   await a.until((e) => e.type === 'balance' && e.balance === 7e6); // two minutes started
   await a.req('POST', `/api/calls/${call.id}/end`);
   await service.idle();

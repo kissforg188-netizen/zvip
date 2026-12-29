@@ -6,7 +6,7 @@ import { detectLanguage } from '../src/languages.js';
 import { createMaxPlus } from '../src/providers/maxplus.js';
 import { createLimiter } from '../src/providers/limiter.js';
 import { wavSeconds } from '../src/service.js';
-import { SentenceDetector } from '../public/voice.js';
+import { SentenceDetector, findVoice } from '../public/voice.js';
 import { wav } from './helpers.js';
 
 test('the typed language is recognised by its letters', () => {
@@ -35,6 +35,7 @@ test('the limiter gives up when the wait is too long', async () => {
 test('requests to MaxPlus have the documented shape, and cost is computed', async () => {
   const calls = [];
   const replies = [
+    { data: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }] },
     { content: [{ type: 'text', text: ' 안녕하세요 ' }], usage: { input_tokens: 200, output_tokens: 20 } },
     { status: 'completed', text: 'สวัสดี', id: 'a' }, { status: 'completed', id: 'job/1' }, 'MP3'];
   const ai = createMaxPlus(loadConfig({ MAXPLUS_API_KEY: 'k1', MAXPLUS_SPEECH_KEY: 'k2' }), async (url, init) => {
@@ -43,15 +44,23 @@ test('requests to MaxPlus have the documented shape, and cost is computed', asyn
     return new Response(typeof r === 'string' ? r : `  ${JSON.stringify(r)}`);
   });
   const t = await ai.translate({ text: 'สวัสดี', from: 'th', to: 'ko', speaker: { voice: 'male' }, context: [] });
-  assert.deepEqual([t.text, t.cost], ['안녕하세요', Math.ceil(200 * 3.93 + 20 * 19.67)]);
+  assert.deepEqual([t.text, t.model, t.cost], ['안녕하세요', 'claude-sonnet-5-5', 180000]);
   const heard = await ai.transcribe({ audio: wav(1), seconds: 1, lang: 'th' });
   assert.deepEqual([heard.text, heard.units, heard.cost], ['สวัสดี', 5, 10000]);
   const voice = await ai.speak({ text: '안녕하세요', voice: 'female' });
   assert.deepEqual([voice.audio.toString(), voice.cost], ['MP3', 16700]);
   assert.deepEqual(calls.map((c) => [c.url.replace('https://api.maxplus-ai.cc', ''), c.headers.Authorization]), [
-    ['/v1/messages', 'Bearer k1'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations/job%2F1/content', 'Bearer k2']]);
-  assert.equal(calls[1].body.get('language'), 'th');
-  assert.deepEqual(JSON.parse(calls[2].body), { channel_slug: 'speak', model: 'gemini-tts', input: '안녕하세요', voice: 'Capella', response_format: 'mp3' });
+    ['/v1/models', 'Bearer k1'], ['/v1/messages', 'Bearer k1'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations/job%2F1/content', 'Bearer k2']]);
+  assert.equal(calls[2].body.get('language'), 'th');
+  assert.deepEqual(JSON.parse(calls[3].body), { channel_slug: 'speak', model: 'gemini-tts', input: '안녕하세요', voice: 'Capella', response_format: 'mp3' });
+});
+
+test('the phone voice speaks the language, and the right gender when its name tells', () => {
+  const v = (name, lang, localService = true) => ({ name, lang, localService });
+  const voices = [v('Samantha', 'en-US'), v('Google 한국의', 'ko-KR', false), v('Microsoft Heami', 'ko-KR'), v('Microsoft InJoon', 'ko_KR')];
+  assert.equal(findVoice('ko', true, voices).name, 'Microsoft InJoon');
+  assert.equal(findVoice('ko', false, voices).name, 'Microsoft Heami');
+  assert.equal(findVoice('th', false, voices), null);
 });
 
 test('speech is cut into sentences at pauses, and noise alone sends nothing', () => {

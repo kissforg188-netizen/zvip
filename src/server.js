@@ -114,13 +114,14 @@ export async function startServer(config, { provider } = {}) {
     }
     if (m === 'POST' && (match = /^\/messages\/([\w-]{36})\/retry$/.exec(path))) return send(await service.retryText(user.id, match[1]));
     if (m === 'POST' && (match = /^\/rooms\/([\w-]{36})\/call$/.exec(path))) return send(await service.startCall(user.id, match[1]));
-    if ((match = /^\/calls\/([\w-]{36})\/(answer|end|speech|messages)$/.exec(path))) {
+    if ((match = /^\/calls\/([\w-]{36})\/(answer|end|speech|voice|messages)$/.exec(path))) {
       if (m === 'POST' && match[2] === 'answer') return send(await service.answerCall(user.id, match[1]));
       if (m === 'POST' && match[2] === 'end') { await service.hangUp(user.id, match[1]); return send({}); }
       if (m === 'POST' && match[2] === 'speech') {
         await service.utterance(user.id, match[1], await readBody(req, 1_100_000), url.searchParams.get('id'));
         return send({}, 202);
       }
+      if (m === 'POST' && match[2] === 'voice') return send({ url: await service.voiceMessage(user.id, match[1], String((await readJson(req)).messageId ?? '')) });
       if (m === 'DELETE' && match[2] === 'messages') { await service.deleteCallMessages(user.id, match[1]); return send({}); }
     }
     if (m === 'GET' && (match = /^\/audio\/([\w-]{36})$/.exec(path))) {
@@ -214,7 +215,7 @@ export async function startServer(config, { provider } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
-  if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus)).catch((error) => console.error('bench', error));
+  if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus, app.db)).catch((error) => console.error('bench', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));

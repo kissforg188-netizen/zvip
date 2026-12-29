@@ -18,7 +18,7 @@ export function userPrompt({ text, context }) {
 }
 
 export function createMaxPlus(config, fetchImpl = fetch) {
-  const { key, speechKey, baseUrl, translateModel, sttModel, ttsModel, voices, jobsPerMinute } = config.maxplus;
+  const { key, speechKey, baseUrl, translateModels, sttModel, ttsModel, voices, jobsPerMinute } = config.maxplus;
   const speechSlot = createLimiter(jobsPerMinute);
   const { cost } = config;
 
@@ -51,20 +51,37 @@ export function createMaxPlus(config, fetchImpl = fetch) {
     return task;
   }
 
+  // A key belongs to one pool and its owner can move it, so ask what it offers instead of assuming.
+  let picked = { until: 0, model: null };
+  async function translateModel() {
+    if (translateModels.length === 1) return translateModels[0];
+    if (picked.until > Date.now()) return picked.model;
+    const res = await call('/v1/models', { apiKey: key, timeout: 10_000 });
+    const offered = new Set(((await res.json()).data ?? []).map((m) => m.id));
+    const model = translateModels.find((m) => offered.has(m));
+    if (!model) { console.error('maxplus: this key offers none of', translateModels.join(', ')); throw new AppError('provider_error', 502); }
+    if (model !== picked.model) console.log('maxplus: translating with', model);
+    picked = { until: Date.now() + 600_000, model };
+    return model;
+  }
+
   return {
     name: 'maxplus',
+    translateModel,
 
     async translate(req) {
-      const claude = translateModel.startsWith('claude');
+      const model = await translateModel();
+      const claude = model.startsWith('claude');
       const system = systemPrompt(req);
       const user = { role: 'user', content: userPrompt(req) };
       const res = await call(claude ? '/v1/messages' : '/v1/chat/completions', {
         apiKey: key, timeout: 20_000, method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(claude && { 'anthropic-version': '2023-06-01' }) },
         body: JSON.stringify(claude
-          ? { model: translateModel, max_tokens: 2000, system, messages: [user] }
-          : { model: translateModel, max_tokens: 2000, messages: [{ role: 'system', content: system }, user] }),
-      });
+          // Thinking first makes a one-line translation about a second slower and no better.
+          ? { model, max_tokens: 2000, system, messages: [user], ...(model.startsWith('claude-sonnet-5-5') && { thinking: { type: 'between_tools' }, output_config: { effort: 'low' } }) }
+          : { model, max_tokens: 2000, messages: [{ role: 'system', content: system }, user] }),
+      }).catch((error) => { picked.until = 0; throw error; });
       const data = await res.json();
       const text = (claude
         ? (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('')
@@ -73,8 +90,8 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       const input = data.usage?.input_tokens ?? data.usage?.prompt_tokens ?? 0;
       const output = data.usage?.output_tokens ?? data.usage?.completion_tokens ?? 0;
       return {
-        text, model: translateModel, units: input + output, unit: 'token',
-        cost: Math.ceil((input * cost.inputPerMTok + output * cost.outputPerMTok) / 1e6),
+        text, model, units: input + output, unit: 'token',
+        cost: Math.max(Math.ceil((input * cost.inputPerMTok + output * cost.outputPerMTok) / 1e6), claude ? cost.translateMinimum.claude : cost.translateMinimum.other),
       };
     },
 

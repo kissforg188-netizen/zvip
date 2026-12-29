@@ -2,7 +2,7 @@ import { CallAudio } from './voice.js';
 
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
-const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: null, stages: {}, lines: [], online: true };
+const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: null, stages: {}, lines: [], spoken: new Set(), online: true };
 let me, info, words = {}, fallback = {}, socket, audio, noticeTimer;
 const inviteToken = /^\/i\/([\w-]+)/.exec(location.pathname)?.[1];
 
@@ -234,7 +234,11 @@ const screens = {
     onsubmit: async (p) => { await api('/me', { method: 'PATCH', body: p }); await loadMe(); history.back(); say(t('saved')); } });
     const { credit } = state;
     const shown = h('p', { class: 'code', role: 'status' });
-    form.append(h('section', { class: 'stack' }, h('h2', {}, t('device_title')), h('p', { class: 'soft' }, t('device_hint')), shown,
+    form.append(h('section', { class: 'stack' }, h('h2', {}, t('call_voice')),
+      h('div', { class: 'pair' }, ['phone', 'studio'].map((v) => h('button', { type: 'button', class: 'choice', 'aria-pressed': String(phoneVoice() === (v === 'phone')), css: { '--fill': lang(me.lang).color, '--on': lang(me.lang).ink },
+        onclick: (e) => { localStorage.setItem('voice', v); for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); } }, t(`voice_${v}`)))),
+      h('p', { class: 'soft' }, t('call_voice_hint'))),
+    h('section', { class: 'stack' }, h('h2', {}, t('device_title')), h('p', { class: 'soft' }, t('device_hint')), shown,
       h('button', { type: 'button', class: 'outline', onclick: act(async () => { shown.textContent = (await newDeviceCode()).replace(/(.{5})/, '$1 '); }) }, t('device_make'))),
     h('section', { class: 'stack' }, h('h2', {}, t('credit')), h('p', { css: { 'font-size': '24px', 'font-weight': '600' } }, t('credit_left', { n: money(credit.balance) })),
       h('p', { class: 'soft' }, t('price_hint', { call: money(info.prices.callMinute), free: info.prices.freeTextsPerDay })),
@@ -410,6 +414,17 @@ const put = (list, m) => {
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) list[i] = m; else { list.push(m); list.sort((a, b) => a.seq - b.seq); }
 };
+// Which voice reads calls to me is a choice of this phone, not of the account.
+const phoneVoice = () => localStorage.getItem('voice') !== 'studio';
+function voice(m) {
+  const text = m.translations[me.lang];
+  if (!audio || m.senderId === me.id || m.status !== 'done' || !text || state.spoken.has(m.id)) return;
+  state.spoken.add(m.id);
+  audio.say({
+    text, lang: me.lang, phone: phoneVoice(), male: room(m.roomId)?.peer.voice === 'male',
+    fetchUrl: async () => (await api(`/calls/${m.callId}/voice`, { method: 'POST', body: { messageId: m.id } })).url,
+  });
+}
 const handlers = {
   hello: async ({ call }) => {
     if (call) onCall(call); else if (state.call) onCall({ ...state.call, status: 'ended', reason: 'dropped', minutes: 0 });
@@ -424,16 +439,11 @@ const handlers = {
     const r = room(m.roomId);
     if (r && (!r.last || r.last.seq <= m.seq)) r.last = m;
     if (m.roomId === state.roomId) { put(state.messages, m); drawMessages(m.senderId === me.id); }
-    if (state.call && m.callId === state.call.id) { put(state.lines, m); drawCall(); }
+    if (state.call && m.callId === state.call.id) { put(state.lines, m); drawCall(); voice(m); }
     if (state.view === 'after' && m.callId === state.ended.call.id) { put(state.ended.lines, m); go('after'); }
     if (state.view === 'contacts') go('contacts');
   },
   stage: ({ callId, speakerId, stage }) => { if (state.call?.id === callId) { state.stages[speakerId] = stage; drawCall(); } },
-  audio: ({ callId, messageId, url }) => {
-    if (state.call?.id !== callId || !audio) return;
-    const m = state.lines.find((x) => x.id === messageId);
-    audio.play(url, m ? reading(m).main : '…');
-  },
   call: ({ call }) => onCall(call),
   call_deleted: ({ callId, roomId }) => {
     state.messages = state.messages.filter((m) => m.callId !== callId);

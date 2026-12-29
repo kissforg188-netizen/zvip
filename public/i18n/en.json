@@ -101,5 +101,9 @@
  "and_2": "Choose “Add to Home screen” or “Install app”",
  "outside": "Open in browser",
  "outside_hint": "Open this in your browser to be able to add an icon. If the button does nothing, choose “Open in browser” from this app’s menu.",
- "outside_code": "In the browser, tap “I already have an account” and enter the code below"
+ "outside_code": "In the browser, tap “I already have an account” and enter the code below",
+  "call_voice": "Voice you hear on calls",
+  "voice_phone": "Phone voice (fast)",
+  "voice_studio": "Male or female voice (slower)",
+  "call_voice_hint": "The phone's own voice starts at once but may not match the speaker's gender. The other matches it but takes about 6 to 8 seconds longer a sentence."
 }

@@ -1,6 +1,6 @@
 // Finds sentences in microphone sound, and plays translated speech in order.
 const START_BLOCKS = 4;      // ~120 ms of voice starts a sentence
-const END_SILENCE = 0.8;     // seconds of quiet that end it
+const END_SILENCE = 0.6;     // seconds of quiet that end it
 const PRE_ROLL = 0.3;        // seconds kept from before the start, so the first sound is not cut
 const MAX_SECONDS = 25;
 const RATE = 16000;
@@ -59,12 +59,22 @@ export function toWav(blocks, sampleRate) {
   return view.buffer;
 }
 
+const canSpeak = 'speechSynthesis' in globalThis;
+// Names of the Thai and Korean voices that come with phones and computers. Unknown names count as either.
+const MALE = /niwat|injoon|minsu|male|bongjin|gookmin/i;
+const FEMALE = /kanya|narisa|premwadee|achara|yuna|sora|suhyun|heami|sunhi|female/i;
+export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoices() : []) {
+  const score = (v) => (v.localService ? 2 : 0) + (FEMALE.test(v.name) ? (male ? -1 : 1) : MALE.test(v.name) ? (male ? 1 : -1) : 0);
+  return voices.filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === lang).sort((a, b) => score(b) - score(a))[0] ?? null;
+}
+
 export class CallAudio {
   constructor({ onSentence, onTalking, onPlaying }) {
     Object.assign(this, { onSentence, onTalking, onPlaying, muted: false, playing: false, queue: Promise.resolve(), closed: false });
     // Phones only allow sound that a tap started: this constructor must run inside a tap.
     this.context = new AudioContext();
     this.context.resume();
+    if (canSpeak) { speechSynthesis.getVoices(); speechSynthesis.speak(new SpeechSynthesisUtterance('')); }
   }
   async listen() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -83,16 +93,25 @@ export class CallAudio {
     this.muted = on;
     this.detector?.reset();
   }
-  play(url, info) {
+  // Says one translated sentence. `phone`: use the phone's own voice, which starts at once.
+  // `fetchUrl` asks the server for a voice: the choice for phones without this language.
+  say({ text, lang, phone, male, fetchUrl }) {
+    const voice = phone ? findVoice(lang, male) : null;
+    const load = () => fetchUrl().then((url) => fetch(url)).then((res) => { if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
+    const early = voice ? null : load(); // made while the sentence before is still playing
+    early?.catch(() => {});
     this.queue = this.queue.then(async () => {
       if (this.closed) return;
-      const res = await fetch(url);
-      if (!res.ok) return;
-      const sound = await this.context.decodeAudioData(await res.arrayBuffer());
+      const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onPlaying(text); };
+      if (voice) {
+        start();
+        if (await this.speak(text, lang, voice)) return;
+        this.playing = false; this.onPlaying(null);
+        if (this.closed) return;
+      }
+      const sound = await this.context.decodeAudioData(await (early ?? load()));
       if (this.closed) return;
-      if (this.detector?.talking) this.detector.finish();
-      this.playing = true;
-      this.onPlaying(info);
+      start();
       await new Promise((resolve) => {
         const source = this.context.createBufferSource();
         source.buffer = sound;
@@ -101,16 +120,33 @@ export class CallAudio {
         this.stopPlaying = resolve;
         source.start();
       });
-      await new Promise((r) => setTimeout(r, 200)); // let the room go quiet
-    }).catch((error) => console.error('playback', error)).finally(() => {
-      this.playing = false;
-      this.detector?.reset();
-      this.onPlaying(null);
+    }).then(() => this.playing && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
+      .catch((error) => console.error('playback', error)).finally(() => {
+        this.playing = false;
+        this.detector?.reset();
+        this.onPlaying(null);
+      });
+  }
+  // True once said. False when the phone never started, so the server's voice can take over.
+  speak(text, lang, voice) {
+    return new Promise((resolve) => {
+      const line = this.line = new SpeechSynthesisUtterance(text); // kept: Chrome drops events of a collected one
+      line.voice = voice; line.lang = voice.lang || lang;
+      let started = false;
+      const done = (ok) => { clearTimeout(silent); clearTimeout(stuck); if (!ok) speechSynthesis.cancel(); resolve(ok); };
+      const silent = setTimeout(() => { if (!started) done(false); }, 2500);
+      const stuck = setTimeout(() => { speechSynthesis.cancel(); done(true); }, 5000 + text.length * 300); // some phones never report the end
+      line.onstart = () => { started = true; };
+      line.onend = () => done(true);
+      line.onerror = () => done(started);
+      this.stopPlaying = () => done(started);
+      speechSynthesis.speak(line);
     });
   }
   close() {
     this.closed = true;
     this.stopPlaying?.();
+    if (canSpeak) speechSynthesis.cancel();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.context.close();
   }
