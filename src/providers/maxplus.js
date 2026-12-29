@@ -118,10 +118,10 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       return { text: (task.text ?? '').trim(), model: sttModel, units: billed, unit: 'second', cost: Math.ceil(billed / 60 * cost.sttPerMinute) };
     },
 
-    async speak({ text, voice }) {
+    async speak({ text, voice, voiceName }) {
       const task = await speechJob({
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel_slug: 'speak', model: ttsModel, input: text, voice: voices[voice], response_format: 'mp3' }),
+        body: JSON.stringify({ channel_slug: 'speak', model: ttsModel, input: text, voice: voices[voice].includes(voiceName) ? voiceName : voices[voice][0], response_format: 'mp3' }),
       });
       const res = await call(`/v1/speech/generations/${encodeURIComponent(task.id)}/content`, { apiKey: speechKey, timeout: 15_000 });
       const chars = [...text].length;

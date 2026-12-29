@@ -9,6 +9,8 @@ const num = (env, key, fallback) => {
   return n;
 };
 
+const list = (value, fallback) => (value || fallback).split(',').map((s) => s.trim()).filter(Boolean);
+
 export function loadConfig(env = process.env) {
   const production = env.NODE_ENV === 'production';
   const config = {
@@ -24,10 +26,12 @@ export function loadConfig(env = process.env) {
       speechKey: env.MAXPLUS_SPEECH_KEY || env.MAXPLUS_API_KEY || '',
       baseUrl: 'https://api.maxplus-ai.cc',
       // In order of preference: the first one the key's pool offers is used.
-      translateModels: (env.TRANSLATE_MODEL || 'gemini-3.8-flash,claude-sonnet-5-5').split(',').map((s) => s.trim()).filter(Boolean),
+      translateModels: list(env.TRANSLATE_MODEL, 'gemini-3.8-flash,claude-sonnet-5-5'),
       sttModel: env.STT_MODEL || 'gemini-stt',
       ttsModel: env.TTS_MODEL || 'gemini-tts',
-      voices: { male: env.VOICE_MALE || 'Orbit', female: env.VOICE_FEMALE || 'Capella' },
+      // The first of each is the default. Genders were checked 2026-12-29 by the pitch of MaxPlus's own samples:
+      // the men are 116 to 131 Hz, the women 186 to 216 Hz.
+      voices: { male: list(env.VOICE_MALE, 'Orbit,Pegasus,Dipper'), female: list(env.VOICE_FEMALE, 'Capella,Lyra,Ursa,Eclipse') },
       jobsPerMinute: num(env, 'SPEECH_JOBS_PER_MINUTE', 20),
     },
     // What MaxPlus charges us. Checked on its price pages 2026-12-29.

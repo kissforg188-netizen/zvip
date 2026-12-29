@@ -68,6 +68,8 @@ export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoi
   return voices.filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === lang).sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
+export const fits = (voice, male) => (male ? !FEMALE.test(voice.name) && MALE.test(voice.name) : FEMALE.test(voice.name));
+
 export class CallAudio {
   constructor({ onSentence, onTalking, onPlaying }) {
     Object.assign(this, { onSentence, onTalking, onPlaying, muted: false, playing: false, queue: Promise.resolve(), closed: false });
@@ -93,10 +95,12 @@ export class CallAudio {
     this.muted = on;
     this.detector?.reset();
   }
-  // Says one translated sentence. `phone`: use the phone's own voice, which starts at once.
+  // Says one translated sentence. `phone`: 'any' uses the phone's own voice, which starts at once, 'fitting' only
+  // when it is known to have the speaker's gender, false never.
   // `fetchUrl` asks the server for a voice: the choice for phones without this language.
   say({ text, lang, phone, male, fetchUrl }) {
-    const voice = phone ? findVoice(lang, male) : null;
+    const found = phone ? findVoice(lang, male) : null;
+    const voice = found && (phone === 'any' || fits(found, male)) ? found : null;
     const load = () => fetchUrl().then((url) => fetch(url)).then((res) => { if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
     const early = voice ? null : load(); // made while the sentence before is still playing
     early?.catch(() => {});

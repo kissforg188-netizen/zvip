@@ -57,7 +57,7 @@ export async function startServer(config, { provider } = {}) {
   const tries = new Map(); // signups per address in the last ten minutes
   setInterval(() => tries.clear(), 600_000).unref();
 
-  const view = { languages, demo: ai.name === 'mock', iceServers: config.iceServers, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
+  const view = { languages, demo: ai.name === 'mock', iceServers: config.iceServers, voices: config.maxplus.voices, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
 
   async function api(req, res, url) {
     const path = url.pathname.slice(4);
@@ -124,6 +124,11 @@ export async function startServer(config, { provider } = {}) {
       if (m === 'POST' && match[2] === 'signal') { await service.signal(user.id, match[1], await readJson(req)); return send({}); }
       if (m === 'POST' && match[2] === 'voice') return send({ url: await service.voiceMessage(user.id, match[1], String((await readJson(req)).messageId ?? '')) });
       if (m === 'DELETE' && match[2] === 'messages') { await service.deleteCallMessages(user.id, match[1]); return send({}); }
+    }
+    if (m === 'GET' && (match = /^\/voices\/(\w{1,30})\/sample$/.exec(path))) {
+      const a = await service.voiceSample(user, match[1]);
+      res.writeHead(200, { 'Content-Type': a.mime, 'Content-Length': a.data.length, 'Cache-Control': 'private, max-age=86400' });
+      return res.end(a.data);
     }
     if (m === 'GET' && (match = /^\/audio\/([\w-]{36})$/.exec(path))) {
       const a = await service.getAudio(user.id, match[1]);
@@ -217,7 +222,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
   if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus, app.db)).catch((error) => console.error('bench', error));
-  if (config.maxplus.key) import('./voicetrial.js').then((m) => m.voiceTrial(config.maxplus, app.db)).catch((error) => console.error('voicetrial', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));

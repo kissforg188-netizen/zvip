@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { AppError } from './billing.js';
-import { detectLanguage } from './languages.js';
+import { LANGUAGES, detectLanguage } from './languages.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
@@ -14,7 +14,7 @@ export function createService({ db, billing, provider, config, push }) {
 
   const one = async (sql, params) => (await db.query(sql, params))[0];
   const members = (roomId) => db.query(
-    'SELECT u.id,u.name,u.lang,u.voice FROM room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=$1 ORDER BY u.id', [roomId]);
+    'SELECT u.id,u.name,u.lang,u.voice,u.voice_name AS "voiceName" FROM room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=$1 ORDER BY u.id', [roomId]);
 
   async function roomFor(userId, roomId) {
     const people = await members(roomId);
@@ -24,12 +24,13 @@ export function createService({ db, billing, provider, config, push }) {
   const broadcast = (people, event) => { for (const p of people) push(p.id, event); };
 
   // ---- people and invites ----
-  function cleanProfile({ name, lang, voice }) {
+  function cleanProfile({ name, lang, voice, voiceName }) {
     const clean = String(name ?? '').trim().slice(0, 40);
     if (!clean) throw new AppError('name_required');
     if (!config.enabledLangs.includes(lang)) throw new AppError('bad_language');
     if (voice !== 'male' && voice !== 'female') throw new AppError('bad_voice');
-    return { name: clean, lang, voice };
+    if (voiceName && !config.maxplus.voices[voice].includes(voiceName)) throw new AppError('bad_voice');
+    return { name: clean, lang, voice, voiceName: voiceName || null }; // no name: the app picks one that fits
   }
   async function signup(profile, { code, invite }) {
     const p = cleanProfile(profile);
@@ -37,12 +38,12 @@ export function createService({ db, billing, provider, config, push }) {
     if (!invited && config.signupCode && code !== config.signupCode) throw new AppError('bad_code', 403);
     const token = secret();
     const id = randomUUID();
-    await db.query('INSERT INTO users(id,name,lang,voice,token_hash) VALUES($1,$2,$3,$4,$5)', [id, p.name, p.lang, p.voice, hash(token)]);
+    await db.query('INSERT INTO users(id,name,lang,voice,voice_name,token_hash) VALUES($1,$2,$3,$4,$5,$6)', [id, p.name, p.lang, p.voice, p.voiceName, hash(token)]);
     if (config.price.starterCredit) await billing.credit(id, config.price.starterCredit, 'starter', `starter:${id}`);
     return { id, token };
   }
   const userByToken = (token) => token ? one(
-    'SELECT id,name,lang,voice FROM users WHERE token_hash=$1 OR id=(SELECT user_id FROM sessions WHERE token_hash=$1)', [hash(token)]) : undefined;
+    'SELECT id,name,lang,voice,voice_name AS "voiceName" FROM users WHERE token_hash=$1 OR id=(SELECT user_id FROM sessions WHERE token_hash=$1)', [hash(token)]) : undefined;
   // A short code opens the same account in another browser. An iPhone home screen icon counts as one.
   async function createDeviceCode(userId) {
     const code = Array.from(randomBytes(10), (b) => CODE_LETTERS[b % 32]).join('');
@@ -60,7 +61,7 @@ export function createService({ db, billing, provider, config, push }) {
   }
   async function updateProfile(userId, profile) {
     const p = cleanProfile(profile);
-    await db.query('UPDATE users SET name=$2,lang=$3,voice=$4 WHERE id=$1', [userId, p.name, p.lang, p.voice]);
+    await db.query('UPDATE users SET name=$2,lang=$3,voice=$4,voice_name=$5 WHERE id=$1', [userId, p.name, p.lang, p.voice, p.voiceName]);
     for (const peer of await db.query(
       'SELECT DISTINCT b.user_id FROM room_members a JOIN room_members b ON a.room_id=b.room_id WHERE a.user_id=$1', [userId])) push(peer.user_id, { type: 'rooms' });
   }
@@ -104,11 +105,11 @@ export function createService({ db, billing, provider, config, push }) {
 
   async function listRooms(userId) {
     const rows = await db.query(
-      `SELECT m.room_id, u.id, u.name, u.lang, u.voice FROM room_members m JOIN room_members o ON o.room_id=m.room_id AND o.user_id<>m.user_id
+      `SELECT m.room_id, u.id, u.name, u.lang, u.voice, u.voice_name FROM room_members m JOIN room_members o ON o.room_id=m.room_id AND o.user_id<>m.user_id
        JOIN users u ON u.id=o.user_id WHERE m.user_id=$1`, [userId]);
     const last = await withTranslations(await db.query(
       'SELECT DISTINCT ON (room_id) * FROM messages WHERE room_id = ANY($1) ORDER BY room_id, seq DESC', [rows.map((r) => r.room_id)]));
-    return rows.map((r) => ({ id: r.room_id, peer: { id: r.id, name: r.name, lang: r.lang, voice: r.voice }, last: last.find((m) => m.roomId === r.room_id) ?? null }))
+    return rows.map((r) => ({ id: r.room_id, peer: { id: r.id, name: r.name, lang: r.lang, voice: r.voice, voiceName: r.voice_name }, last: last.find((m) => m.roomId === r.room_id) ?? null }))
       .sort((a, b) => (b.last?.seq ?? 0) - (a.last?.seq ?? 0));
   }
   async function listMessages(userId, roomId, { before, callId }) {
@@ -321,7 +322,8 @@ export function createService({ db, billing, provider, config, push }) {
       const made = (async () => {
         await billing.assertUnderCostCap();
         const c = await one('SELECT caller_id FROM calls WHERE id=$1', [callId]);
-        const voiced = await provider.speak({ text, voice: people.find((p) => p.id === m.senderId).voice, lang });
+        const { voice, voiceName } = people.find((p) => p.id === m.senderId);
+        const voiced = await provider.speak({ text, voice, voiceName, lang });
         await billing.recordUsage({ ...voiced, userId: c.caller_id, callId, provider: provider.name, kind: 'tts', from: m.lang, to: lang });
         const id = randomUUID();
         audio.set(id, { roomId: m.roomId, data: voiced.audio, mime: voiced.mime });
@@ -332,6 +334,28 @@ export function createService({ db, billing, provider, config, push }) {
       state.voices.set(key, made); // asking twice makes and pays for it once
     }
     return state.voices.get(key);
+  }
+  // A short sample of a ready-made voice in the listener's own language: made and paid for once, then kept.
+  const samples = new Map();
+  async function voiceSample(user, name) {
+    const voice = Object.keys(config.maxplus.voices).find((g) => config.maxplus.voices[g].includes(name));
+    if (!voice) throw new AppError('not_found', 404);
+    const key = `${name}:${user.lang}`;
+    if (!samples.has(key)) {
+      const made = (async () => {
+        const saved = await one('SELECT mime,data FROM voice_samples WHERE voice=$1 AND lang=$2', [`${provider.name}:${name}`, user.lang]);
+        if (saved) return { mime: saved.mime, data: Buffer.from(saved.data, 'base64') };
+        await billing.assertUnderCostCap();
+        const voiced = await provider.speak({ text: LANGUAGES[user.lang].sample, voice, voiceName: name, lang: user.lang });
+        await billing.recordUsage({ ...voiced, userId: user.id, provider: provider.name, kind: 'tts', from: user.lang, to: user.lang });
+        await db.query('INSERT INTO voice_samples(voice,lang,mime,data) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+          [`${provider.name}:${name}`, user.lang, voiced.mime, voiced.audio.toString('base64')]);
+        return { mime: voiced.mime, data: voiced.audio };
+      })();
+      made.catch(() => samples.delete(key));
+      samples.set(key, made);
+    }
+    return samples.get(key);
   }
   async function getAudio(userId, id) {
     const a = audio.get(id);
@@ -371,7 +395,7 @@ export function createService({ db, billing, provider, config, push }) {
   return {
     signup, userByToken, createDeviceCode, useDeviceCode, updateProfile, createInvite, inviteInfo, acceptInvite,
     listRooms, listMessages, sendText, retryText,
-    startCall, answerCall, hangUp, signal, utterance, voiceMessage, getAudio, deleteCallMessages, onOffline, onOnline,
+    startCall, answerCall, hangUp, signal, utterance, voiceMessage, voiceSample, getAudio, deleteCallMessages, onOffline, onOnline,
     idle: async () => { while (running.size) await Promise.all(running); },
     // Calls cannot survive a restart: their timers are gone. Minutes already used stay billed.
     recover: async () => {

@@ -104,13 +104,20 @@
  "outside_code": "In the browser, tap “I already have an account” and enter the code below",
   "call_voice": "Voice you hear on calls",
   "voice_phone": "Phone voice (fast)",
-  "voice_studio": "Male or female voice (slower)",
-  "call_voice_hint": "The phone's own voice starts at once but may not match the speaker's gender. The other matches it but takes about 6 to 8 seconds longer a sentence.",
+  "voice_studio": "As the speaker chose",
+  "call_voice_hint": "The first always matches the speaker's gender but can add about 6 seconds a sentence. The phone's voice is faster but may not match.",
   "st_peer": "{name} is talking",
   "cam_on": "Camera on",
   "cam_off": "Camera off",
   "cam_flip": "Switch camera",
   "cam_wait": "Their camera is off",
   "cam_blocked": "Camera unavailable. Allow it in your browser settings.",
-  "cam_failed": "This network cannot connect video. Try Wi-Fi. Translated speech still works."
+  "cam_failed": "This network cannot connect video. Try Wi-Fi. Translated speech still works.",
+  "voice_pick": "The voice others hear on calls",
+  "voice_auto": "Automatic (fastest that fits)",
+  "voice_listen": "Listen to {name}",
+  "voice_own": "My own voice",
+  "voice_vip": "VIP, coming soon",
+  "voice_pick_hint": "Press play to listen first. The first time takes a moment. A voice you pick arrives about 6 seconds later than automatic.",
+  "voice_no_sample": "Could not play the sample. Try again"
 }

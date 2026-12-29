@@ -122,6 +122,9 @@ try {
   await thai.getByText('คุยกับใครดี').waitFor();
   await thai.getByRole('button', { name: 'ตั้งค่า' }).click();
   await thai.getByText('เหลือ 8.5 บาท').waitFor();
+  await thai.getByRole('button', { name: 'เสียงผู้ชาย 2', exact: true }).or(thai.getByRole('button', { name: /^(เสียง)?\S*ชาย\S* 2$/ })).first().click();
+  assert.equal(await thai.evaluate(() => document.querySelectorAll('.voice [aria-pressed=true]').length), 1);
+  await thai.getByRole('button', { name: /^ฟังตัวอย่าง/ }).first().click();
   await thai.shot('10-settings');
   await thai.goBack();
 

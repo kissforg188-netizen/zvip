@@ -33,6 +33,7 @@ const ICONS = {
   send: 'M12 19V5M6 11l6-6 6 6', back: 'M15 5l-7 7 7 7',
   mic: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',
   camera: 'M3 7h11v10H3zM14 11l7-4v10l-7-4',
+  play: 'M8 5l11 7-11 7z',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
 };
 function icon(name) {
@@ -107,6 +108,15 @@ function secondLine(m) {
   return m.text !== main ? t('original', { text: m.text }) : '';
 }
 
+let sample;
+async function playSample(name, button) {
+  sample?.pause();
+  const mine = sample = new Audio(`/api/voices/${name}/sample`);
+  button.setAttribute('aria-busy', 'true'); // the first listen makes the voice, which takes some seconds
+  try { await mine.play(); } catch (error) { if (mine === sample) { console.error('sample', error); say(t('voice_no_sample')); } }
+  finally { button.removeAttribute('aria-busy'); }
+}
+
 // ---- screens ----
 function profileForm({ title, submit, onsubmit, needCode, start }) {
   const draft = { ...start };
@@ -116,18 +126,33 @@ function profileForm({ title, submit, onsubmit, needCode, start }) {
     onclick: async (e) => {
       draft[key] = value;
       for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+      if (key === 'voice') { draft.voiceName = null; drawVoices(); }
       if (key === 'lang' && !me) { draft.name = name.value; await useWords(value); go('signup', { draft }); }
     },
   }, options.label);
   const name = h('input', { value: draft.name ?? '', maxLength: 40, autocomplete: 'nickname', required: true });
   const code = h('input', { autocomplete: 'off' });
+  const voices = h('div', { class: 'stack' });
+  function drawVoices() {
+    if (!me) return; // the first sign-up only asks for the gender
+    const css = { '--fill': own.color, '--on': own.ink };
+    const choose = (value, label) => h('button', { type: 'button', class: 'choice grow', 'aria-pressed': String((draft.voiceName ?? null) === value), css, onclick: () => { draft.voiceName = value; drawVoices(); } }, label);
+    voices.replaceChildren(h('h3', {}, t('voice_pick')), choose(null, t('voice_auto')),
+      ...(info.voices[draft.voice] ?? []).map((v, i) => {
+        const label = `${t(draft.voice)} ${i + 1}`;
+        return h('div', { class: 'voice' }, choose(v, label), h('button', { type: 'button', class: 'icon', 'aria-label': t('voice_listen', { name: label }), onclick: (e) => playSample(v, e.currentTarget) }, icon('play')));
+      }),
+      h('button', { type: 'button', class: 'choice', disabled: true }, t('voice_own'), h('span', { class: 'badge' }, t('voice_vip'))),
+      h('p', { class: 'soft' }, t('voice_pick_hint')));
+  }
+  drawVoices();
   return h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); act(() => onsubmit({ ...draft, name: name.value, code: code.value }))(); } },
     title,
     h('div', { class: 'stack' }, info.languages.map((l) => pick('lang', l.code, { label: l.native, css: { '--fill': l.color, '--on': l.ink } }, true))),
     h('label', {}, t('your_name'), name),
     h('div', { class: 'stack' }, h('h2', {}, t('voice_title')),
       h('div', { class: 'pair' }, ['male', 'female'].map((v) => pick('voice', v, { label: t(v), css: { '--fill': own.color, '--on': own.ink } }))),
-      h('p', { class: 'soft' }, t('voice_hint'))),
+      h('p', { class: 'soft' }, t('voice_hint')), me && voices),
     needCode && h('label', {}, t('signup_code'), code),
     h('div', { class: 'stack end' }, h('button', { class: 'solid', type: 'submit' }, submit),
       !me && h('button', { type: 'button', class: 'outline', onclick: () => go('device') }, t('have_account'))));
@@ -240,7 +265,7 @@ const screens = {
     const { credit } = state;
     const shown = h('p', { class: 'code', role: 'status' });
     form.append(h('section', { class: 'stack' }, h('h2', {}, t('call_voice')),
-      h('div', { class: 'pair' }, ['phone', 'studio'].map((v) => h('button', { type: 'button', class: 'choice', 'aria-pressed': String(phoneVoice() === (v === 'phone')), css: { '--fill': lang(me.lang).color, '--on': lang(me.lang).ink },
+      h('div', { class: 'pair' }, ['studio', 'phone'].map((v) => h('button', { type: 'button', class: 'choice', 'aria-pressed': String(phoneVoice() === (v === 'phone')), css: { '--fill': lang(me.lang).color, '--on': lang(me.lang).ink },
         onclick: (e) => { localStorage.setItem('voice', v); for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); } }, t(`voice_${v}`)))),
       h('p', { class: 'soft' }, t('call_voice_hint'))),
     h('section', { class: 'stack' }, h('h2', {}, t('device_title')), h('p', { class: 'soft' }, t('device_hint')), shown,
@@ -454,14 +479,15 @@ const put = (list, m) => {
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) list[i] = m; else { list.push(m); list.sort((a, b) => a.seq - b.seq); }
 };
-// Which voice reads calls to me is a choice of this phone, not of the account.
-const phoneVoice = () => localStorage.getItem('voice') !== 'studio';
+// Calls sound as the speaker chose, unless this phone is set to use its own faster voice.
+const phoneVoice = () => localStorage.getItem('voice') === 'phone';
 function voice(m) {
   const text = m.translations[me.lang];
   if (!audio || m.senderId === me.id || m.status !== 'done' || !text || state.spoken.has(m.id)) return;
   state.spoken.add(m.id);
+  const peer = room(m.roomId)?.peer;
   audio.say({
-    text, lang: me.lang, phone: phoneVoice(), male: room(m.roomId)?.peer.voice === 'male',
+    text, lang: me.lang, phone: phoneVoice() ? 'any' : peer?.voiceName ? false : 'fitting', male: peer?.voice === 'male',
     fetchUrl: async () => (await api(`/calls/${m.callId}/voice`, { method: 'POST', body: { messageId: m.id } })).url,
   });
 }

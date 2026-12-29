@@ -209,3 +209,27 @@ test('the startup check repeats until it has passed, then stays quiet', async ()
     assert.equal(calls, 4);
   } finally { await app.close(); }
 });
+
+test('each person picks a ready-made voice of their gender, and the other side hears that one', async () => {
+  const mock = createMock();
+  const said = [];
+  const app = await start({}, { provider: { ...mock, speak: (r) => { said.push([r.voice, r.voiceName, r.lang]); return mock.speak(r); } } });
+  try {
+    const { a, b, roomId } = await app.pair();
+    const save = (more) => a.req('PATCH', '/api/me', { name: 'Nok', lang: 'th', voice: 'male', ...more });
+    assert.equal((await save({ voiceName: 'Lyra' })).status, 400, 'a female voice for a man');
+    assert.equal((await save({ voiceName: 'Dipper' })).status, 200);
+    assert.equal((await a.req('GET', '/api/me')).data.user.voiceName, 'Dipper');
+    assert.equal((await b.req('GET', '/api/rooms')).data[0].peer.voiceName, 'Dipper');
+    await Promise.all([1, 2].map(() => a.req('GET', '/api/voices/Lyra/sample')));
+    assert.equal((await a.req('GET', '/api/voices/Lyra/sample')).status, 200);
+    assert.equal((await a.req('GET', '/api/voices/Nobody/sample')).status, 404);
+    assert.deepEqual(said, [['female', 'Lyra', 'th']], 'a sample is made once');
+    const { data: call } = await a.req('POST', `/api/rooms/${roomId}/call`);
+    await b.req('POST', `/api/calls/${call.id}/answer`);
+    await a.req('POST', `/api/calls/${call.id}/speech?id=${crypto.randomUUID()}`, wav());
+    const { message } = await b.until((e) => done(e) && e.message.callId === call.id);
+    await b.req('POST', `/api/calls/${call.id}/voice`, { messageId: message.id });
+    assert.deepEqual(said[1], ['male', 'Dipper', 'ko']);
+  } finally { await app.close(); }
+});

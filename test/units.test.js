@@ -6,7 +6,7 @@ import { detectLanguage } from '../src/languages.js';
 import { createMaxPlus } from '../src/providers/maxplus.js';
 import { createGate, createLimiter } from '../src/providers/limiter.js';
 import { wavSeconds } from '../src/service.js';
-import { SentenceDetector, findVoice } from '../public/voice.js';
+import { SentenceDetector, findVoice, fits } from '../public/voice.js';
 import { wav } from './helpers.js';
 
 test('the typed language is recognised by its letters', () => {
@@ -47,12 +47,12 @@ test('requests to MaxPlus have the documented shape, and cost is computed', asyn
   assert.deepEqual([t.text, t.model, t.cost], ['안녕하세요', 'claude-sonnet-5-5', 180000]);
   const heard = await ai.transcribe({ audio: wav(1), seconds: 1, lang: 'th' });
   assert.deepEqual([heard.text, heard.units, heard.cost], ['สวัสดี', 5, 10000]);
-  const voice = await ai.speak({ text: '안녕하세요', voice: 'female' });
+  const voice = await ai.speak({ text: '안녕하세요', voice: 'female', voiceName: 'Lyra' });
   assert.deepEqual([voice.audio.toString(), voice.cost], ['MP3', 16700]);
   assert.deepEqual(calls.map((c) => [c.url.replace('https://api.maxplus-ai.cc', ''), c.headers.Authorization]), [
     ['/v1/models', 'Bearer k1'], ['/v1/messages', 'Bearer k1'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations/job%2F1/content', 'Bearer k2']]);
   assert.equal(calls[2].body.get('language'), 'th');
-  assert.deepEqual(JSON.parse(calls[3].body), { channel_slug: 'speak', model: 'gemini-tts', input: '안녕하세요', voice: 'Capella', response_format: 'mp3' });
+  assert.deepEqual(JSON.parse(calls[3].body), { channel_slug: 'speak', model: 'gemini-tts', input: '안녕하세요', voice: 'Lyra', response_format: 'mp3' });
 });
 
 test('the phone voice speaks the language, and the right gender when its name tells', () => {
@@ -61,6 +61,7 @@ test('the phone voice speaks the language, and the right gender when its name te
   assert.equal(findVoice('ko', true, voices).name, 'Microsoft InJoon');
   assert.equal(findVoice('ko', false, voices).name, 'Microsoft Heami');
   assert.equal(findVoice('th', false, voices), null);
+  assert.deepEqual(['Kanya', 'Microsoft Niwat', 'ไทย', 'th female'].map((n) => [fits(v(n), true), fits(v(n), false)]), [[false, true], [true, false], [false, false], [false, true]]);
 });
 
 test('a sentence survives a passing failure, and a refused request is not repeated', async () => {
