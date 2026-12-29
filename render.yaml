@@ -21,11 +21,9 @@ services:
         fromDatabase:
           name: zvip-db
           property: connectionString
-      # ตั้งเองตอนติดตั้ง ใช้สมัครคนแรก ห้ามเว้นว่าง
+      # Render สุ่มให้ ดูหรือแก้ได้ในหน้า Environment
       - key: SIGNUP_CODE
-        sync: false
+        generateValue: true
       - key: ADMIN_TOKEN
         generateValue: true
-      # ใส่เองในหน้า Render เว้นว่างไว้ได้ แอปจะเป็นโหมดทดลอง
-      - key: MAXPLUS_API_KEY
-        sync: false
+      # เริ่มเป็นโหมดทดลอง ใช้ของจริงให้เพิ่ม MAXPLUS_API_KEY เองในหน้า Environment
