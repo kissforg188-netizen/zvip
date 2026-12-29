@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { AppError } from './billing.js';
 import { LANGUAGES, detectLanguage } from './languages.js';
 import { openLiveCall } from './livecall.js';
+import { pitch, whoSpeaks } from './pitch.js';
 import { openInterpreter } from './providers/interpreter.js';
 import { firstGood } from './providers/google.js';
 
@@ -202,7 +203,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       if (busy.length) throw new AppError('line_busy', 409);
       return (await t.query("INSERT INTO calls(id,room_id,caller_id,status) VALUES($1,$2,$3,'ringing') RETURNING *", [randomUUID(), roomId, userId]))[0];
     });
-    live.set(c.id, { chains: new Map(), voices: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
+    live.set(c.id, { chains: new Map(), heard: new Set(), voices: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
     await pushCall(c);
     // A closed app is reached by a notification, repeated while it rings: one alone is a single short buzz.
     const me = people.find((p) => p.id === userId);
@@ -317,6 +318,8 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     const people = await roomFor(userId, c.room_id);
     const seconds = wavSeconds(wav);
     if (!/^[\w-]{8,64}$/.test(clientId ?? '')) throw new AppError('bad_client_id');
+    if (state.heard.has(clientId)) return; // sent twice over a bad connection
+    state.heard.add(clientId);
     // Hearing starts at once, even while the sentence before is still being translated. What follows keeps the order.
     const job = speakJob(c, people, userId, wav, seconds, clientId, state.chains.get(userId));
     state.chains.set(userId, job.catch(() => {}));
@@ -386,8 +389,9 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       const { text } = await line.hear(wav.subarray(44));
       const hearing = Date.now() - began;
       push(speaker.id, { type: 'caption', callId: c.id, speakerId: speaker.id, heard: text, said: '' }); shown = true;
+      const hz = pitch(wav.subarray(44)), voice = whoSpeaks(hz, speaker.voice);
       await previous;
-      const r = await line.say(text, {
+      const r = await line.say(text, { voice,
         sound: (pcm) => { first ||= Date.now() - began; pushSound(listener.id, pcm); },
         words: (said) => caption(text, said),
       });
@@ -400,7 +404,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
         await db.query('INSERT INTO message_translations(message_id,lang,text) VALUES($1,$2,$3)', [row.id, listener.lang, r.text.slice(0, 1000)]);
         broadcast(people, { type: 'message', message: await messageById(row.id), spoken: true });
       }
-      console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard in ${hearing} ms, ${listener.lang} voice from ${first} ms, ${r.seconds.toFixed(1)} s long`);
+      console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard in ${hearing} ms, ${listener.lang} voice from ${first} ms, ${r.seconds.toFixed(1)} s long, ${voice} voice for ${hz} Hz`);
       return true;
     } catch (error) {
       if (shown) caption('', '');

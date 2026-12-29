@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { pitch, whoSpeaks } from '../src/pitch.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadConfig } from '../src/config.js';
@@ -73,6 +74,17 @@ test('a sentence survives a passing failure, and a refused request is not repeat
   assert.equal((await make([503, 200]).translate({ text: 'ดี', from: 'th', to: 'ko', speaker: { voice: 'male' }, context: [] })).text, '좋아요');
   await assert.rejects(make([400]).transcribe({ audio: wav(1), seconds: 1, lang: 'th' }), /provider_error/);
   assert.deepEqual(seen, [429, 200, 503, 200, 400]);
+});
+
+test('a man and a woman sharing a phone are told apart by pitch', () => {
+  const voice = (hz, noise = 0.1) => { // a buzz with weak lowest tone, as a phone passes it on
+    const b = Buffer.alloc(64_000);
+    for (let i = 0; i < 32_000; i++) { let v = (Math.random() * 2 - 1) * noise; for (let k = 1; k < 9; k++) v += Math.sin(2 * Math.PI * hz * (1 + 0.05 * Math.sin(i / 3000)) * k * i / 16_000) * (k === 1 ? 0.3 : 1 / k); b.writeInt16LE(Math.round(v * 7000), i * 2); }
+    return b;
+  };
+  for (const hz of [95, 120, 150, 210, 240]) assert.ok(Math.abs(pitch(voice(hz)) - hz) < hz * 0.12, `${hz}: ${pitch(voice(hz))}`);
+  assert.equal(pitch(Buffer.alloc(64_000)), 0);
+  assert.deepEqual([whoSpeaks(120, 'male'), whoSpeaks(220, 'male'), whoSpeaks(220, 'female'), whoSpeaks(120, 'female'), whoSpeaks(0, 'female')], ['male', 'female', 'female', 'male', 'female']);
 });
 
 test('no more than the allowed number of jobs run at once', async () => {

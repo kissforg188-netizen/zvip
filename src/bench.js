@@ -1,5 +1,6 @@
-// Temporary: runs the interpreter of calls once with real sound, on the live server. Remove afterwards.
+// Temporary: checks telling men from women, and runs the interpreter of calls once with real sound, on the live server. Remove afterwards.
 import { openInterpreter } from './providers/interpreter.js';
+import { pitch, whoSpeaks } from './pitch.js';
 import { speech, to16k } from './livecheck.js';
 
 const TALK = [
@@ -17,21 +18,20 @@ function phone(pcm, hot) {
 }
 
 export async function bench(config, db, provider) {
-  const { google, maxplus } = config, setup = 'bench7';
+  const { google, maxplus } = config, setup = 'bench8';
   if (!google.key || (await db.query('SELECT 1 FROM checks WHERE setup=$1', [setup])).length) return;
   await db.query('INSERT INTO checks (setup) VALUES ($1) ON CONFLICT DO NOTHING', [setup]);
-  const log = (...x) => console.log(`b7 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
-  const lines = { th: openInterpreter(google, { from: 'th', to: 'ko', speaker: { voice: 'male' }, log }), ko: openInterpreter(google, { from: 'ko', to: 'th', speaker: { voice: 'female' }, log }) };
-  for (const [n, [from, text]] of TALK.entries()) {
-    const to = from === 'th' ? 'ko' : 'th';
+  const log = (...x) => console.log(`b8 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
+  const line = openInterpreter(google, { from: 'ko', to: 'th', speaker: { voice: 'male' }, log });
+  let n = 0;
+  for (const kind of ['male', 'female']) for (const name of maxplus.voices[kind]) {
+    const [from, text] = TALK[n++ % TALK.length];
     try {
-      const pcm = phone(await speech(maxplus, text, from === 'th' ? 'Orbit' : 'Capella'), n % 2), began = Date.now();
-      const heard = await lines[from].hear(pcm), at = Date.now() - began; let first = 0; const all = [];
-      const said = await lines[from].say(heard.text, { words() {}, sound(p) { first ||= Date.now() - began; all.push(p); } });
-      const out = to16k(wav(Buffer.concat(all), 24000));
-      const back = await provider.transcribe({ audio: wav(out), seconds: out.length / 32000, lang: to }).then((r) => r.text, (e) => e.code ?? e.message);
-      log(n + 1, `TRUE ${text}`, `heard ${at} ms ${heard.text}`, `voice ${first} ms ${said.text}`, `voice heard as ${back}`);
-    } catch (e) { log(n + 1, `TRUE ${text}`, `FAILED ${e.message}`); }
+      const pcm = phone(await speech(maxplus, text, name), n % 2), at = Date.now(), hz = pitch(pcm), took = Date.now() - at, voice = whoSpeaks(hz, 'male');
+      let first = 0; const began = Date.now(), all = [];
+      const said = from === 'ko' ? await line.say(text, { voice, words() {}, sound(p) { first ||= Date.now() - began; all.push(p); } }) : null;
+      log(kind, name, from, `${hz} Hz in ${took} ms`, `taken for ${voice}`, said ? `says ${said.text} | first ${first} ms, at ${pitch(to16k(wav(Buffer.concat(all), 24000)))} Hz` : '');
+    } catch (e) { log(kind, name, `FAILED ${e.message}`); }
   }
-  lines.th.close(); lines.ko.close(); log('DONE');
+  line.close(); log('DONE');
 }

@@ -58,10 +58,17 @@ export function openInterpreter({ key, url, earModel, mouthModel }, { from, to, 
   const ear = openLine({ url, key, log, name: `${from} hearing`, setup: {
     model: `models/${earModel}`, generationConfig: { responseModalities: ['TEXT'] }, inputAudioTranscription: { languageCodes: [LOCALES[from]] },
   } });
-  const mouth = openLine({ url, key, log, name: `${to} speaking`, setup: {
-    model: `models/${mouthModel}`, outputAudioTranscription: {}, systemInstruction: { parts: [{ text: interpreterPrompt({ from, to, speaker }) }] },
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: googleVoice(speaker) } } } },
-  } });
+  // One mouth per kind of voice. The second is opened when someone else first speaks into the same phone.
+  const mouths = new Map();
+  const mouthOf = (voice) => {
+    const who = voice === speaker.voice ? speaker : { voice };
+    if (!mouths.has(voice)) mouths.set(voice, openLine({ url, key, log, name: `${to} ${voice} voice`, setup: {
+      model: `models/${mouthModel}`, outputAudioTranscription: {}, systemInstruction: { parts: [{ text: interpreterPrompt({ from, to, speaker: who }) }] },
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: googleVoice(who) } } } },
+    } }));
+    return mouths.get(voice);
+  };
+  mouthOf(speaker.voice);
   let hearing = Promise.resolve();
   const inOrder = (job) => { const p = hearing.then(job); hearing = p.catch(() => {}); return p; };
 
@@ -73,7 +80,7 @@ export function openInterpreter({ key, url, earModel, mouthModel }, { from, to, 
       messages.push({ realtimeInput: { audioStreamEnd: true } });
       let text = '', quiet;
       try {
-        await ear.ask(messages, { limit: 4000 + pcm.length / 32, take: (c, turn) => {
+        await ear.ask(messages, { limit: 3000 + pcm.length / 128, /* a quarter of its length */ take: (c, turn) => {
           if (c.inputTranscription?.text) text += c.inputTranscription.text;
           clearTimeout(quiet);
           if (text) quiet = setTimeout(turn.done, c.turnComplete ? 0 : 400); // long sentences come in several parts
@@ -84,7 +91,8 @@ export function openInterpreter({ key, url, earModel, mouthModel }, { from, to, 
       return { text, model: earModel };
     }),
     // Says the translation. Sound (16-bit, 24 kHz) and words are handed on as they come.
-    async say(text, { sound, words }) {
+    async say(text, { sound, words, voice = speaker.voice }) {
+      const mouth = mouthOf(voice);
       let said = '', bytes = 0;
       try {
         await mouth.ask([{ realtimeInput: { text } }], { limit: 6000 + text.length * 250, take: (c, turn) => {
@@ -97,6 +105,6 @@ export function openInterpreter({ key, url, earModel, mouthModel }, { from, to, 
       if (!bytes || !said.trim()) throw new Error('nothing was said');
       return { text: said.trim(), model: mouthModel, seconds: bytes / 48_000 };
     },
-    close() { ear.close(); mouth.close(); },
+    close() { ear.close(); for (const m of mouths.values()) m.close(); },
   };
 }

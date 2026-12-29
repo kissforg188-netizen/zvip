@@ -1,5 +1,5 @@
 import { Camera } from './camera.js';
-import { CallAudio } from './voice.js';
+import { CallAudio, findVoice } from './voice.js';
 
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -577,6 +577,7 @@ const put = (list, m) => {
 };
 // Calls sound as the speaker chose, unless this phone is set to use its own faster voice.
 const phoneVoice = () => localStorage.getItem('voice') === 'phone';
+const ownVoice = () => phoneVoice() && !!findVoice(me.lang, true);
 function voice(m) {
   const text = m.translations[me.lang];
   if (!audio || m.senderId === me.id || m.status !== 'done' || !text || state.spoken.has(m.id)) return;
@@ -610,7 +611,7 @@ const handlers = {
     const r = room(m.roomId);
     if (r && (!r.last || r.last.seq <= m.seq)) r.last = m;
     if (m.roomId === state.roomId) { put(state.messages, m); drawMessages(m.senderId === me.id); }
-    if (state.call && m.callId === state.call.id) { put(state.lines, m); if (m.senderId !== me.id && m.status !== 'pending') { state.untranslated = m.status === 'failed'; realVoice(); } drawCall(); if (!spoken) voice(m); }
+    if (state.call && m.callId === state.call.id) { put(state.lines, m); if (m.senderId !== me.id && m.status !== 'pending') { state.untranslated = m.status === 'failed'; realVoice(); } drawCall(); if (!spoken || ownVoice()) voice(m); }
     if (state.view === 'after' && m.callId === state.ended.call.id) { put(state.ended.lines, m); go('after'); }
     if (state.view === 'contacts') go('contacts');
   },
@@ -642,7 +643,7 @@ function connect(delay = 500) {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket.binaryType = 'arraybuffer';
   socket.onmessage = ({ data }) => {
-    if (typeof data !== 'string') return audio?.playLive(data, () => state.captions[room(state.call?.roomId)?.peer.id]?.said || state.lastSaid || '…');
+    if (typeof data !== 'string') return ownVoice() ? null : audio?.playLive(data, () => state.captions[room(state.call?.roomId)?.peer.id]?.said || state.lastSaid || '…');
     const e = JSON.parse(data); Promise.resolve(handlers[e.type]?.(e)).catch(console.error); };
   socket.onopen = () => { delay = 500; state.online = true; if (notice.textContent === t('offline')) notice.textContent = ''; };
   socket.onclose = () => {
