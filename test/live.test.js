@@ -21,7 +21,7 @@ test('a live call translates while people talk, and only the other side hears it
   const c = await calling({ refuse: ['gemini-4'] }); // the second model takes over
   assert.equal(c.answered.live, true);
   talk(c.a);
-  const caption = await c.b.until((e) => e.type === 'caption' && e.said);
+  const caption = await c.b.until((e) => e.type === 'caption' && e.said === '안녕하세요.');
   assert.equal(caption.said, '안녕하세요.');
   await wait(100);
   assert.ok(c.sound.b > 30_000); assert.equal(c.sound.a, 0);
@@ -52,6 +52,6 @@ test('a lost Google connection is opened again', async () => {
   for (const ws of c.google.connections) ws.close(1011, 'gone');
   await wait(100);
   talk(c.a);
-  await c.b.until((e) => e.type === 'caption' && e.said);
+  await c.b.until((e) => e.type === 'caption' && e.said === '안녕하세요.');
   await c.close();
 });

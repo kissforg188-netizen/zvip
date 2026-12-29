@@ -73,3 +73,18 @@ test('friends see who has the app open, and strangers do not', async () => {
     await c.until((e) => e.type === 'here');
   } finally { await app.close(); }
 });
+
+test('a phone with an old version of the app is told so in the call', async () => {
+  const app = await start();
+  try {
+    const { a, b, roomId } = await app.pair();
+    assert.equal(a.events[0].version, (await a.req('GET', '/api/me')).data.version);
+    a.ws.send(JSON.stringify({ type: 'here', visible: true, roomId })); // new versions say this
+    await a.until((e) => e.type === 'here');
+    const { data: call } = await a.req('POST', `/api/rooms/${roomId}/call`);
+    await b.req('POST', `/api/calls/${call.id}/answer`);
+    assert.match((await b.until((e) => e.type === 'caption')).said, /예전 버전/);
+    await app.service.idle();
+    assert.ok(!a.events.some((e) => e.type === 'caption'));
+  } finally { await app.close(); }
+});

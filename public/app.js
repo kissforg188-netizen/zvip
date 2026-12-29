@@ -281,7 +281,8 @@ const screens = {
 // The phone's back button leads from a chat or settings to the contact list.
 addEventListener('popstate', () => {
   if (!['chat', 'settings', 'after', 'install'].includes(state.view)) return;
-  state.roomId = null;
+  state.roomId = null; state.draftText = '';
+  if (renew()) return;
   go('contacts'); refreshRooms().catch(console.error);
 });
 function go(view, extra = {}) {
@@ -556,7 +557,8 @@ async function onCall(call) {
   if (call.minutes) {
     const lines = await api(`/rooms/${call.roomId}/messages?call=${call.id}`);
     go('after', { ended: { call, lines } });
-  } else if (state.roomId) openRoom(state.roomId); else { go('contacts'); refreshRooms(); }
+  } else if (renew()) return;
+  else if (state.roomId) openRoom(state.roomId); else { go('contacts'); refreshRooms(); }
 }
 const put = (list, m) => {
   const i = list.findIndex((x) => x.id === m.id);
@@ -575,7 +577,9 @@ function voice(m) {
   });
 }
 const handlers = {
-  hello: async ({ call, present }) => {
+  hello: async ({ call, present, version }) => {
+    state.newest = version;
+    if (renew(call)) return;
     state.present = present; drawPresent(); here();
     if (call) onCall(call); else if (state.call) onCall({ ...state.call, status: 'ended', reason: 'dropped', minutes: 0 });
     if (state.reconnected) { // catch up on what arrived while away
@@ -611,6 +615,14 @@ const handlers = {
   balance: ({ balance, lastMinute }) => { me.balance = balance; if (lastMinute) say(t('last_minute')); },
   error: ({ code }) => explain(code),
 };
+// An app left open for days keeps its old code. It loads itself again as soon as nothing would be lost.
+function renew(call = state.call) {
+  if (!state.newest || state.newest === info.version || audio || call?.status === 'active' || state.draftText) return false;
+  if (sessionStorage.getItem('renewed') === state.newest) return false; // tried once already
+  sessionStorage.setItem('renewed', state.newest);
+  location.reload();
+  return true;
+}
 let reconnect;
 function connect(delay = 500) {
   reconnect = null;

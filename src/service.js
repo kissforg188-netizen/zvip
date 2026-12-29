@@ -9,7 +9,7 @@ const INVITE_DAYS = 7;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
-export function createService({ db, billing, provider, liveProvider, config, push, pushSound, notify = async () => {} }) {
+export function createService({ db, billing, provider, liveProvider, config, push, pushSound, notify = async () => {}, outdated = async () => {} }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
   const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
@@ -225,6 +225,8 @@ export function createService({ db, billing, provider, liveProvider, config, pus
     if (state && live.has(callId)) await openTranslation(active, state);
     if (state) state.meter = setInterval(() => track(billMinute(active, ++minute)), config.minuteMs);
     await pushCall({ ...active, minutes_billed: 1 });
+    const people = await members(active.room_id);
+    for (const p of people) track(outdated(p.id, active, people.find((x) => x !== p)?.id, p.lang));
     return callView({ ...active, minutes_billed: 1 });
   }
 

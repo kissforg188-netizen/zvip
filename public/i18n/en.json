@@ -139,5 +139,6 @@
   "push_missed": "Missed call from {name}",
   "push_missed_body": "Tap to call back",
   "push_ready": "Notifications are on",
-  "push_ready_body": "You will see this when someone calls"
+  "push_ready_body": "You will see this when someone calls",
+  "old_app": "⚠️ This app is an old version and may be silent. Hang up, close the app fully and open it again"
 }

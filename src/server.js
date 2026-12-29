@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +46,13 @@ const sameOrigin = (req) => {
   try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
 };
 
+// Changes whenever the app's own files do, so an app left open can tell that it is old.
+async function appVersion() {
+  const sum = createHash('sha256');
+  for (const name of (await readdir(PUBLIC, { recursive: true })).sort()) if (MIME[extname(name)]) sum.update(name).update(await readFile(join(PUBLIC, name)));
+  return sum.digest('hex').slice(0, 12);
+}
+
 export async function startServer(config, { provider, sendPush } = {}) {
   const languages = enabledLanguages(config.enabledLangs);
   const db = await openDb(config);
@@ -65,13 +72,21 @@ export async function startServer(config, { provider, sendPush } = {}) {
   }
   const liveProvider = config.google.key ? createLive(config.google) : null;
   const phones = await createPush({ db, send: sendPush, subject: config.publicUrl });
-  const service = createService({ db, billing, provider: ai, liveProvider, config, push, pushSound, notify: phones.notify });
+  // Apps opened before version checks existed cannot renew themselves. The one place they show our words is the call's text box.
+  const outdated = async (userId, call, peerId, lang) => {
+    if (![...sockets.get(userId) ?? []].some((s) => s.visible === undefined)) return;
+    console.log(`call: ${lang} phone runs an old version of the app`);
+    const { old_app: said } = JSON.parse(await readFile(join(PUBLIC, `i18n/${lang}.json`), 'utf8'));
+    push(userId, { type: 'caption', callId: call.id, speakerId: peerId, heard: said, said });
+  };
+  const service = createService({ outdated, db, billing, provider: ai, liveProvider, config, push, pushSound, notify: phones.notify });
   await service.recover();
 
   const tries = new Map(); // signups per address in the last ten minutes
   setInterval(() => tries.clear(), 600_000).unref();
 
-  const view = { languages, pushKey: phones.publicKey, demo: ai.name === 'mock', iceServers: config.iceServers, voices: config.maxplus.voices, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
+  const version = await appVersion();
+  const view = { version, languages, pushKey: phones.publicKey, demo: ai.name === 'mock', iceServers: config.iceServers, voices: config.maxplus.voices, prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
 
   async function api(req, res, url) {
     const path = url.pathname.slice(4);
@@ -227,7 +242,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
         });
         const call = await service.onOnline(user.id).catch(() => null);
         const present = Object.fromEntries((await friends(user.id).catch(() => [])).map((f) => [f.user_id, presence(f.user_id, f.room_id)]));
-        ws.send(JSON.stringify({ type: 'hello', call, present }));
+        ws.send(JSON.stringify({ type: 'hello', version, call, present }));
       });
     } catch (error) { console.error('upgrade', error); socket.destroy(); }
   });
@@ -254,7 +269,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
-  if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config.maxplus, app.db)).catch((error) => console.error('bench', error));
+  if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config, app.db)).catch((error) => console.error('bench', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   if (config.google.key && config.maxplus.key) import('./livecheck.js').then((m) => m.liveCheck({ db: app.db, config, live: app.liveProvider })).catch((error) => console.error('livecheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);

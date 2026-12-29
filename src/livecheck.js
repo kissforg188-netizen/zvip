@@ -19,7 +19,7 @@ export async function liveCheck({ db, config, live, log = console.log }) {
   return ok;
 }
 
-async function speech({ speechKey, baseUrl, ttsModel }, input, voice) {
+export async function speech({ speechKey, baseUrl, ttsModel }, input, voice) {
   const headers = { Authorization: `Bearer ${speechKey}`, 'Content-Type': 'application/json' };
   const ask = async (path, init) => { const res = await fetch(baseUrl + path, { headers, signal: AbortSignal.timeout(40_000), ...init }); if (!res.ok) throw new Error(`speech ${res.status}`); return res; };
   const task = JSON.parse(await (await ask('/v1/speech/generations', { method: 'POST', body: JSON.stringify({ channel_slug: 'speak', model: ttsModel, input, voice, response_format: 'wav' }) })).text());
