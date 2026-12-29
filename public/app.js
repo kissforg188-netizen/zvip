@@ -366,7 +366,7 @@ function here() {
   if (socket?.readyState !== 1) return;
   const line = socket, roomId = state.call?.roomId ?? (state.view === 'chat' ? state.roomId : null);
   answered = false;
-  line.send(JSON.stringify({ type: 'here', visible: !document.hidden, roomId }));
+  line.send(JSON.stringify({ type: 'here', visible: !document.hidden, roomId, version: info?.version }));
   if (!document.hidden) setTimeout(() => { if (!answered && line === socket && !document.hidden) line.close(); }, 5000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && socket?.readyState === 3) reconnect?.(); else here(); });

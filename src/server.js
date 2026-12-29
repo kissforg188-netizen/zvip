@@ -76,6 +76,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
   const phones = await createPush({ db, send: sendPush, subject: config.publicUrl });
   // Apps opened before version checks existed cannot renew themselves. The one place they show our words is the call's text box.
   const outdated = async (userId, call, peerId, lang) => {
+    for (const s of sockets.get(userId) ?? []) console.log(`call: ${lang} phone has app version ${s.version ?? 'unknown'}, ${s.version === version ? 'the newest' : `newest is ${version}`}`);
     if (![...sockets.get(userId) ?? []].some((s) => s.visible === undefined)) return;
     console.log(`call: ${lang} phone runs an old version of the app`);
     const { old_app: said } = JSON.parse(await readFile(join(PUBLIC, `i18n/${lang}.json`), 'utf8'));
@@ -232,6 +233,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
           let said; try { said = JSON.parse(data); } catch { return; }
           if (said?.type !== 'here') return;
           ws.send('{"type":"here"}'); // tells the phone the line is really open
+          ws.version = String(said.version ?? '').replace(/[^\w.-]/g, '').slice(0, 20) || undefined;
           const visible = said.visible === true, room = typeof said.roomId === 'string' ? said.roomId : null;
           if (ws.visible === visible && ws.room === room) return;
           Object.assign(ws, { visible, room });
