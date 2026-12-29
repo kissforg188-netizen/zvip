@@ -75,12 +75,10 @@ export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoi
   return voices.filter((v) => v.lang.toLowerCase().split(/[-_]/)[0] === lang).sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
-export const fits = (voice, male) => (male ? !FEMALE.test(voice.name) && MALE.test(voice.name) : FEMALE.test(voice.name));
-
 export class CallAudio {
   // onBlocked(true): the phone keeps the sound system stopped, and only a tap can start it (see wake).
   constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {}, onBlocked = () => {} }) {
-    Object.assign(this, { onSentence, onTalking, onPlaying, onWaiting, onSound, onBlocked, peerUntil: 0, muted: false, busy: false, queue: Promise.resolve(), closed: false, blocks: 0, blocked: false, turns: 0, mic: 0, real: 0, played: 0 });
+    Object.assign(this, { onSentence, onTalking, onPlaying, onWaiting, onSound, onBlocked, peerUntil: 0, holds: 0, muted: false, busy: false, queue: Promise.resolve(), closed: false, blocks: 0, blocked: false, turns: 0, mic: 0, real: 0, played: 0 });
     try { navigator.audioSession.type = 'play-and-record'; } catch { /* only Safari has it */ }
     // Phones only allow sound that a tap started: this constructor must run inside a tap.
     this.context = new AudioContext();
@@ -103,6 +101,18 @@ export class CallAudio {
   playLive(data, text) {
     if (this.closed) return;
     if (this.context.state !== 'running') return void this.context.resume().catch(() => {}); // see check
+    if (this.held || (!this.playing && this.detector?.talking)) { // let me finish my sentence first, eight seconds at most
+      this.held ??= [];
+      this.held.push([data, text]);
+      this.holding ??= setInterval(() => {
+        if (!this.closed && this.detector?.talking && ++this.holds < 80) return;
+        clearInterval(this.holding); this.holding = null; this.holds = 0;
+        const { held } = this; this.held = null;
+        if (this.detector?.talking) this.detector.finish();
+        for (const [d, t] of held) this.playLive(d, t);
+      }, 100);
+      return;
+    }
     const pcm = new Int16Array(data), sound = this.context.createBuffer(1, pcm.length, 24000), out = sound.getChannelData(0);
     let sum = 0;
     for (let i = 0; i < pcm.length; i++) { out[i] = pcm[i] / 32768; sum += out[i] * out[i]; }
@@ -202,14 +212,13 @@ export class CallAudio {
     this.muted = on; this.openMic();
     this.detector?.reset();
   }
-  // Says one translated sentence. `phone`: 'any' uses the phone's own voice, which starts at once, 'fitting' only
-  // when it is known to have the speaker's gender, false never.
+  // Says one translated sentence. `phone`: use the phone's own voice, which starts at once.
   // `fetchUrl` asks the server for a voice: the choice for phones without this language.
   say({ text, lang, phone, male, fetchUrl }) {
     const found = phone ? findVoice(lang, male) : null, spare = () => findVoice(lang, male);
-    // Two sentences behind already: the phone's voice starts at once and catches up.
-    const voice = found && (phone === 'any' || fits(found, male)) ? found : this.behind >= 2 ? spare() : null;
-    const load = () => fetchUrl().then((url) => fetch(url)).then((res) => { if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
+    // Three sentences behind already: the phone's voice starts at once and catches up.
+    const voice = found ?? (this.behind >= 3 ? spare() : null);
+    const load = () => fetchUrl().then((url) => url && fetch(url)).then((res) => { if (!res) return null; if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
     const early = voice ? null : load(); // made while the sentence before is still playing
     early?.catch(() => {});
     this.behind = (this.behind ?? 0) + 1;
@@ -217,6 +226,7 @@ export class CallAudio {
     let waiting = true;
     const ready = () => { if (waiting) { waiting = false; this.behind--; this.onWaiting(-1); } };
     this.queue = this.queue.then(async () => {
+      if (early && !await early.catch(() => 1)) return;
       for (let i = 0; i < 80 && this.detector?.talking && !this.closed; i++) await new Promise((r) => setTimeout(r, 100)); // let me finish my sentence first
       if (this.closed) return;
       const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; ready(); this.onPlaying(text); };
@@ -233,15 +243,16 @@ export class CallAudio {
         await this.speak(text, lang, spare());
         return this.onSound('phone voice, the server had none');
       }
-      if (this.closed) return;
+      if (this.closed || !data) return; // no data: the voice came over the open line instead, see playLive
       // iPhones pause the sound system when the microphone opens or another app rings; wake it before playing.
       if (this.context.state !== 'running') await Promise.race([this.context.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
       if (this.closed) return;
       if (this.context.state === 'running') await this.playBuffer(await this.context.decodeAudioData(data), start);
       else await this.playFile(data, start);
-    }).then(() => this.playing && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
+    }).then(() => this.playing && !(this.until > this.context.currentTime) && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
       .catch((error) => { if (!this.closed) { console.error('playback', error); this.onSound(`failed: ${error.name} ${error.message}`); } }).finally(() => {
         ready();
+        if (this.until > this.context.currentTime) return; // a voice from the open line is still playing and ends by itself
         this.playing = false;
         this.detector?.reset();
         this.onPlaying(null);

@@ -384,6 +384,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     const text = m.translations[lang];
     if (!text) throw new AppError('not_found', 404);
     const key = `${messageId}:${lang}`;
+    if (ear && await streamVoice(state, callId, userId, text, people.find((p) => p.id === m.senderId), m.lang, lang)) return { streamed: true };
     if (!state.voices.has(key)) {
       const made = (async () => {
         await billing.assertUnderCostCap();
@@ -401,7 +402,32 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       made.catch(() => state.voices.delete(key));
       state.voices.set(key, made); // asking twice makes and pays for it once
     }
-    return state.voices.get(key);
+    return { url: await state.voices.get(key) };
+  }
+  // Google's voice goes to the phone while it is still being made. Lines are made side by side but sent one after the other.
+  // False when nothing could be sent, so that another voice is tried.
+  async function streamVoice(state, callId, userId, text, speaker, from, to) {
+    await billing.assertUnderCostCap();
+    const c = await one('SELECT caller_id FROM calls WHERE id=$1', [callId]);
+    const before = state.sending?.get(userId) ?? Promise.resolve();
+    const began = Date.now(), waiting = [];
+    let turn = false, sent = false;
+    const out = (pcm) => {
+      if (!sent) { sent = true; console.log(`call: ${to} voice starts after ${Date.now() - began} ms`); push(userId, { type: 'saying', callId, text }); }
+      pushSound(userId, pcm);
+    };
+    const making = ear.voice({ text, voice: speaker.voice, voiceName: speaker.voiceName }, (pcm) => { if (turn) out(pcm); else waiting.push(pcm); });
+    const job = (async () => {
+      making.catch(() => {});
+      await before;
+      turn = true;
+      for (const pcm of waiting.splice(0)) out(pcm);
+      const made = await making;
+      await billing.recordUsage({ ...made, userId: c.caller_id, callId, provider: ear.name, kind: 'tts', from, to });
+    })();
+    state.sending ??= new Map();
+    state.sending.set(userId, job.catch(() => {}));
+    try { await job; return true; } catch { return sent; }
   }
   // A short sample of a ready-made voice in the listener's own language: made and paid for once, then kept.
   const samples = new Map();

@@ -71,7 +71,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
   async function tellPresence(userId) {
     for (const f of await friends(userId)) push(f.user_id, { type: 'presence', present: { [userId]: presence(userId, f.room_id) } });
   }
-  const ear = config.google.key ? createGoogle(config.google, { cost: config.cost.turn }) : null;
+  const ear = config.google.key ? createGoogle(config.google, { cost: config.cost.turn, voicePerSecond: config.cost.voicePerSecond }) : null;
   const liveProvider = config.google.key ? createLive(config.google) : null;
   const phones = await createPush({ db, send: sendPush, subject: config.publicUrl });
   // Apps opened before version checks existed cannot renew themselves. The one place they show our words is the call's text box.
@@ -161,7 +161,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
         return send({}, 202);
       }
       if (m === 'POST' && match[2] === 'signal') { await service.signal(user.id, match[1], await readJson(req)); return send({}); }
-      if (m === 'POST' && match[2] === 'voice') return send({ url: await service.voiceMessage(user.id, match[1], String((await readJson(req)).messageId ?? '')) });
+      if (m === 'POST' && match[2] === 'voice') return send(await service.voiceMessage(user.id, match[1], String((await readJson(req)).messageId ?? '')));
       if (m === 'DELETE' && match[2] === 'messages') { await service.deleteCallMessages(user.id, match[1]); return send({}); }
     }
     if (m === 'GET' && (match = /^\/voices\/(\w{1,30})\/sample$/.exec(path))) {

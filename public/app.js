@@ -583,7 +583,7 @@ function voice(m) {
   state.spoken.add(m.id);
   const peer = room(m.roomId)?.peer;
   audio.say({
-    text, lang: me.lang, phone: phoneVoice() ? 'any' : peer?.voiceName ? false : 'fitting', male: peer?.voice === 'male',
+    text, lang: me.lang, phone: phoneVoice(), male: peer?.voice === 'male',
     fetchUrl: async () => (await api(`/calls/${m.callId}/voice`, { method: 'POST', body: { messageId: m.id } })).url,
   });
 }
@@ -602,6 +602,8 @@ const handlers = {
   here: () => { answered = true; },
   presence: ({ present }) => { Object.assign(state.present, present); drawPresent(); },
   rooms: async () => { state.rooms = await api('/rooms'); if (['contacts', 'chat'].includes(state.view)) go(state.view); },
+  // The voice for this line comes next over the same line, as sound.
+  saying: ({ callId, text }) => { if (state.call?.id === callId) state.lastSaid = text; },
   // Words of a live call as they are heard and translated.
   caption: ({ callId, speakerId, heard, said }) => { if (state.call?.id === callId) { state.captions[speakerId] = { heard, said }; if (said && speakerId !== me.id) state.lastSaid = said; drawCall(); } },
   message: ({ message: m, spoken }) => {

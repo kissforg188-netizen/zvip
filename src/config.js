@@ -39,6 +39,7 @@ export function loadConfig(env = process.env) {
       key: env.GEMINI_API_KEY || '',
       api: env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta',
       turnModels: list(env.TURN_MODEL, 'gemini-3.5-flash-lite,gemini-4-helium,gemini-3.5-flash'),
+      voiceModel: env.VOICE_MODEL || 'gemini-3.8-flash-tts',
       // 'live' brings back the live translator: a second or two faster, but it often takes Thai for English or Vietnamese.
       calls: env.CALL_MODE || 'sentence',
       models: list(env.LIVE_MODEL, 'gemini-4-live-translate,gemini-3.5-live-translate-preview'),
@@ -47,6 +48,7 @@ export function loadConfig(env = process.env) {
     // What MaxPlus charges us. Checked on its price pages 2026-12-29.
     cost: {
       turn: baht(num(env, 'COST_TURN', 0.02)), // Google: one spoken sentence heard and translated, an estimate on the high side
+      voicePerSecond: baht(num(env, 'COST_VOICE_PER_SECOND', 0.02)), // Google's voice, also an estimate
       // Google: $0.0053 a minute of sound in, $0.0315 a minute of sound out, at 33 baht to the dollar.
       liveInPerMinute: baht(num(env, 'COST_LIVE_IN_PER_MINUTE', 0.18)),
       liveOutPerMinute: baht(num(env, 'COST_LIVE_OUT_PER_MINUTE', 1.04)),

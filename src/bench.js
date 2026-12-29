@@ -23,18 +23,13 @@ export async function bench(config, db, provider) {
   await db.query('INSERT INTO checks (setup) VALUES ($1) ON CONFLICT DO NOTHING', [setup]);
   const log = (...x) => console.log(`b5 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
   const run = async (name, fn) => { const t = Date.now(); try { const v = await fn(); log(name, `${Date.now() - t} ms`, v); } catch (e) { log(name, `${Date.now() - t} ms`, `FAILED ${e.message}`); } };
-  const ear = createGoogle(google, { cost: 0, log: (x) => log(x) });
+  const ear = createGoogle(google, { cost: 0, voicePerSecond: 0, log: (x) => log(x) });
 
   const voices = (async () => {
     for (const [lang, text] of [['ko', '화난 거 아니야. 그냥 좀 삐진 거지.'], ['th', 'กินข้าวหรือยัง วันนี้ทำอะไรบ้าง'], ['ko', '지금 뭐 하고 있어?'], ['th', 'ขอโทษนะ เพราะงานที่บริษัทเลยไปไม่ได้']]) {
       for (const model of ['gemini-4-live', 'gemini-3.8-live']) await run(`voice ${lang} ${model}`, async () => { const r = await readAloud(google, { model, voice: 'Kore', text, lang }); return `first ${r.first}, all ${r.all}, sound ${(r.pcm.length / 48).toFixed(0)} ms | ${text} => ${r.said}`; });
       await run(`voice ${lang} maxplus`, async () => `${(await provider.speak({ text, voice: 'female', lang })).audio.length} bytes`);
-      await run(`voice ${lang} 3.8 lite tts`, async () => {
-        const t = Date.now(), res = await fetch(`${google.api}/interactions`, { method: 'POST', headers: { 'x-goog-api-key': google.key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20_000), body: JSON.stringify({ model: 'gemini-3.8-flash-lite-tts', stream: true, input: [{ type: 'user_input', content: [{ type: 'text', text }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: 'Kore' }] } }) });
-        if (!res.ok) throw new Error(`${res.status} ${(await res.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
-        let first = 0, all = ''; for await (const p of res.body) { all += Buffer.from(p).toString(); if (!first && all.length > 3000) first = Date.now() - t; }
-        return `first ${first} | ${all.replace(/[A-Za-z0-9+/=]{80,}/g, '#').slice(0, 420)}`;
-      });
+      for (const voiceModel of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']) await run(`voice ${lang} ${voiceModel}`, async () => { const t = Date.now(); let first = 0; const r = await createGoogle({ ...google, voiceModel }, { cost: 0, log: (x) => log(x) }).voice({ text, voice: 'female' }, () => { first ||= Date.now() - t; }); return `first ${first}, sound ${r.units} s`; });
     }
   })();
   const context = [], NAMES = { th: 'Thai', ko: 'Korean' };

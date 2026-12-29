@@ -6,7 +6,7 @@ import { detectLanguage } from '../src/languages.js';
 import { createMaxPlus } from '../src/providers/maxplus.js';
 import { createGate, createLimiter } from '../src/providers/limiter.js';
 import { wavSeconds } from '../src/service.js';
-import { SentenceDetector, findVoice, fits } from '../public/voice.js';
+import { SentenceDetector, findVoice } from '../public/voice.js';
 import { wav } from './helpers.js';
 
 test('the typed language is recognised by its letters', () => {
@@ -61,7 +61,6 @@ test('the phone voice speaks the language, and the right gender when its name te
   assert.equal(findVoice('ko', true, voices).name, 'Microsoft InJoon');
   assert.equal(findVoice('ko', false, voices).name, 'Microsoft Heami');
   assert.equal(findVoice('th', false, voices), null);
-  assert.deepEqual(['Kanya', 'Microsoft Niwat', 'ไทย', 'th female'].map((n) => [fits(v(n), true), fits(v(n), false)]), [[false, true], [true, false], [false, false], [false, true]]);
 });
 
 test('a sentence survives a passing failure, and a refused request is not repeated', async () => {

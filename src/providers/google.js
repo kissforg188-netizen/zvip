@@ -41,7 +41,11 @@ export function turnPrompt({ from, to, speaker }) {
   ].join('\n');
 }
 
-export function createGoogle({ key, turnModels, api }, { cost, fetchImpl = fetch, log = console.log } = {}) {
+// The voices people can pick are MaxPlus's; these are Google's nearest of the same gender.
+const VOICES = { Orbit: 'Charon', Pegasus: 'Puck', Dipper: 'Orus', Capella: 'Kore', Lyra: 'Leda', Ursa: 'Gacrux', Eclipse: 'Sulafat' };
+export const googleVoice = ({ voice, voiceName }) => VOICES[voiceName] ?? (voice === 'male' ? 'Charon' : 'Kore');
+
+export function createGoogle({ key, turnModels, voiceModel, api }, { cost, voicePerSecond = 0, fetchImpl = fetch, log = console.log } = {}) {
   const thinking = new Map(); // model -> the lowest thinking level it accepts
 
   async function ask(model, system, parts) {
@@ -64,6 +68,38 @@ export function createGoogle({ key, turnModels, api }, { cost, fetchImpl = fetch
 
   return {
     name: 'google',
+    // Says a line. The sound (16-bit, 24 kHz) is handed on in pieces while it is still being made.
+    async voice({ text, voice, voiceName }, onSound) {
+      const stop = new AbortController();
+      const late = setTimeout(() => stop.abort(), 6000); // without a first sound by then, MaxPlus is asked
+      try {
+        const res = await fetchImpl(`${api}/interactions`, {
+          method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]),
+          body: JSON.stringify({ model: voiceModel, stream: true, input: [{ type: 'user_input', content: [{ type: 'text', text }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: googleVoice({ voice, voiceName }) }] } }),
+        });
+        if (!res.ok) throw new Error(`${res.status} ${(await res.text()).replace(/\s+/g, ' ').slice(0, 400)}`);
+        let rest = '', odd = Buffer.alloc(0), bytes = 0;
+        const decoder = new TextDecoder();
+        for await (const part of res.body) {
+          const lines = (rest + decoder.decode(part, { stream: true })).split('\n');
+          rest = lines.pop();
+          for (const line of lines) {
+            if (!line.startsWith('data: {')) continue;
+            const { delta, event_type: kind, error } = JSON.parse(line.slice(6));
+            if (error) throw new Error(JSON.stringify(error).slice(0, 300));
+            if (kind !== 'step.delta' || delta?.type !== 'audio' || !delta.data) continue;
+            const pcm = Buffer.concat([odd, Buffer.from(delta.data, 'base64')]), even = pcm.length & ~1;
+            odd = pcm.subarray(even);
+            if (!even) continue;
+            clearTimeout(late); bytes += even;
+            onSound(pcm.subarray(0, even));
+          }
+        }
+        if (!bytes) throw new Error('no sound came');
+        const seconds = bytes / 48_000;
+        return { model: voiceModel, units: Math.ceil(seconds), unit: 'second', cost: Math.ceil(seconds * voicePerSecond) };
+      } catch (error) { log(`google: ${voiceModel} failed: ${error.message}`); throw new AppError('provider_error', 502); } finally { clearTimeout(late); }
+    },
     // One recording in, its words and their translation out. An empty text means nothing was said.
     async turn({ audio, seconds, from, to, speaker, context }) {
       const system = turnPrompt({ from, to, speaker });
