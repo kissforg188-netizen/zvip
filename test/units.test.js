@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { loadConfig } from '../src/config.js';
+import { detectLanguage } from '../src/languages.js';
+import { createMaxPlus } from '../src/providers/maxplus.js';
+import { createLimiter } from '../src/providers/limiter.js';
+import { wavSeconds } from '../src/service.js';
+import { SentenceDetector } from '../public/voice.js';
+import { wav } from './helpers.js';
+
+test('the typed language is recognised by its letters', () => {
+  const d = (text, own = 'th') => detectLanguage(text, own, ['th', 'ko']);
+  assert.equal(d('안녕하세요'), 'ko');
+  assert.equal(d('สวัสดี', 'ko'), 'th');
+  assert.equal(d('แปลว่า 안녕 ใช่ไหมครับ'), 'th');
+  assert.equal(d('123 OK 😀'), 'th');
+});
+
+test('only the recording format the app makes is accepted', () => {
+  assert.equal(wavSeconds(wav(2)), 2);
+  for (const bad of [Buffer.from('nope'), wav(0.1), wav(40)]) assert.throws(() => wavSeconds(bad), /bad_audio/);
+});
+
+test('production refuses to start without a sign-up code', () => {
+  assert.throws(() => loadConfig({ NODE_ENV: 'production' }), /SIGNUP_CODE/);
+});
+
+test('the limiter gives up when the wait is too long', async () => {
+  const take = createLimiter(2, { maxWaitMs: 20 });
+  await take(); await take();
+  await assert.rejects(take(), /busy/);
+});
+
+test('requests to MaxPlus have the documented shape, and cost is computed', async () => {
+  const calls = [];
+  const replies = [
+    { content: [{ type: 'text', text: ' 안녕하세요 ' }], usage: { input_tokens: 200, output_tokens: 20 } },
+    { status: 'completed', text: 'สวัสดี', id: 'a' }, { status: 'completed', id: 'job/1' }, 'MP3'];
+  const ai = createMaxPlus(loadConfig({ MAXPLUS_API_KEY: 'k1', MAXPLUS_SPEECH_KEY: 'k2' }), async (url, init) => {
+    calls.push({ url, ...init });
+    const r = replies.shift();
+    return new Response(typeof r === 'string' ? r : `  ${JSON.stringify(r)}`);
+  });
+  const t = await ai.translate({ text: 'สวัสดี', from: 'th', to: 'ko', speaker: { voice: 'male' }, context: [] });
+  assert.deepEqual([t.text, t.cost], ['안녕하세요', Math.ceil(200 * 3.93 + 20 * 19.67)]);
+  const heard = await ai.transcribe({ audio: wav(1), seconds: 1, lang: 'th' });
+  assert.deepEqual([heard.text, heard.units, heard.cost], ['สวัสดี', 5, 10000]);
+  const voice = await ai.speak({ text: '안녕하세요', voice: 'female' });
+  assert.deepEqual([voice.audio.toString(), voice.cost], ['MP3', 16700]);
+  assert.deepEqual(calls.map((c) => [c.url.replace('https://api.maxplus-ai.cc', ''), c.headers.Authorization]), [
+    ['/v1/messages', 'Bearer k1'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations', 'Bearer k2'], ['/v1/speech/generations/job%2F1/content', 'Bearer k2']]);
+  assert.equal(calls[1].body.get('language'), 'th');
+  assert.deepEqual(JSON.parse(calls[2].body), { channel_slug: 'speak', model: 'gemini-tts', input: '안녕하세요', voice: 'Capella', response_format: 'mp3' });
+});
+
+test('speech is cut into sentences at pauses, and noise alone sends nothing', () => {
+  const sent = [];
+  const d = new SentenceDetector(48000, (w) => sent.push(Buffer.from(w)));
+  const feed = (seconds, level) => { for (let i = 0; i < seconds / 0.03; i++) d.push(Float32Array.from({ length: 1440 }, (_, j) => level * Math.sin(j / 8))); };
+  feed(2, 0.004); assert.equal(sent.length, 0);
+  feed(1.5, 0.2); feed(0.4, 0.002); feed(1, 0.2); feed(1.2, 0.002); // a short breath does not split
+  feed(1, 0.2); feed(1, 0.002);
+  assert.equal(sent.length, 2);
+  assert.ok(Math.abs(wavSeconds(sent[0]) - 4) < 0.2, String(wavSeconds(sent[0])));
+});
+
+test('every screen text exists in all three files with the same placeholders', () => {
+  const read = (l) => JSON.parse(readFileSync(new URL(`../public/i18n/${l}.json`, import.meta.url)));
+  const holes = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, (v.match(/\{\w+\}/g) ?? []).sort().join()]));
+  assert.deepEqual(holes(read('th')), holes(read('en')));
+  assert.deepEqual(holes(read('ko')), holes(read('en')));
+  const used = [...readFileSync(new URL('../public/app.js', import.meta.url), 'utf8').matchAll(/\bt\('(\w+)'/g)].map((m) => m[1]);
+  for (const key of used) assert.ok(read('en')[key], key);
+});

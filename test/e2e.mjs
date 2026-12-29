@@ -1,0 +1,113 @@
+// Two phones talk to each other in demo mode, in a real browser with a made-up microphone.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { start } from './helpers.js';
+
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const shots = process.env.SHOTS_DIR ?? join(tmpdir(), 'zvip-shots');
+mkdirSync(shots, { recursive: true });
+
+// 1.5 s of voice-like sound, then 3.5 s of quiet, repeated by the browser.
+const rate = 48000, n = rate * 5, wav = Buffer.alloc(44 + n * 2);
+wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n * 2, 40);
+for (let i = 0; i < rate * 1.5; i++) {
+  const s = i / rate, pitch = 140 + 30 * Math.sin(s * 9);
+  let v = 0;
+  for (let k = 1; k < 12; k++) v += Math.sin(2 * Math.PI * pitch * k * s) / k;
+  wav.writeInt16LE(Math.round(v * 7000 * (0.6 + 0.4 * Math.sin(s * 25))), 44 + i * 2);
+}
+const mic = join(shots, 'mic.wav');
+writeFileSync(mic, wav);
+
+const app = await start({ SIGNUP_CODE: 'demo' });
+const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${mic}`] });
+const problems = [];
+async function phone(name, locale, device) {
+  const context = await browser.newContext({ ...devices[device], locale, permissions: ['microphone'] });
+  const page = await context.newPage();
+  page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|status of 409/.test(m.text() + m.location().url)) problems.push(`${name}: ${m.text()}`); });
+  page.shot = async (file) => {
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('#app *')].some((e) => e.getBoundingClientRect().right > innerWidth + 1));
+    assert.ok(!wide, `${file}: something is wider than the screen`);
+    await page.screenshot({ path: join(shots, `${file}.png`) });
+  };
+  return page;
+}
+try {
+  const thai = await phone('thai', 'th-TH', 'Pixel 7');
+  const korean = await phone('korean', 'ko-KR', 'iPhone SE');
+
+  await thai.goto(app.origin);
+  await thai.getByLabel('ชื่อที่เพื่อนเห็น').fill('นก');
+  await thai.getByLabel('รหัสสมัคร').fill('demo');
+  await thai.shot('1-signup');
+  await thai.getByRole('button', { name: 'เริ่มใช้งาน' }).click();
+  await thai.getByText('ยังไม่มีเพื่อน').waitFor();
+  const [invite] = await Promise.all([thai.waitForResponse('**/api/invites'), thai.evaluate(() => { navigator.share = async () => {}; }).then(() => thai.getByRole('button', { name: 'ส่งลิงก์เชิญ' }).click())]);
+  const { token } = await invite.json();
+
+  await korean.goto(`${app.origin}/i/${token}`);
+  await korean.getByText('นก 님이 대화에 초대했어요').waitFor();
+  await korean.getByLabel('친구에게 보일 이름').fill('민지');
+  await korean.getByRole('button', { name: '여자 목소리' }).click();
+  await korean.shot('2-invited');
+  await korean.getByRole('button', { name: '대화 시작' }).click();
+  await korean.getByPlaceholder('메시지 입력').waitFor();
+  await thai.getByText('민지').first().waitFor();
+  await thai.shot('3-contacts');
+  await thai.getByText('민지').first().click();
+
+  const say = async (page, box, text) => { await page.getByPlaceholder(box).fill(text); await page.getByPlaceholder(box).press('Enter'); };
+  await say(thai, 'พิมพ์ข้อความ', 'ผมจะไปโซลวันศุกร์นี้ครับ');
+  await korean.getByText('이번 주 금요일에 서울에 가요.').waitFor();
+  await say(korean, '메시지 입력', '정말요? 몇 시에 도착하세요?');
+  await thai.getByText('จริงเหรอคะ ถึงกี่โมงคะ').waitFor();
+  await say(thai, 'พิมพ์ข้อความ', '<img src=x onerror=alert(1)> **สวัสดี**');
+  await korean.getByText('<img src=x', { exact: false }).first().waitFor();
+  await korean.getByText('[ko] <img', { exact: false }).waitFor();
+  await thai.shot('4-chat-thai'); await korean.shot('5-chat-korean');
+
+  await thai.getByRole('button', { name: 'โทรหา 민지' }).click();
+  await thai.getByText('กำลังโทรหา 민지').waitFor();
+  await korean.getByText('전화가 왔어요').waitFor();
+  await korean.shot('6-incoming');
+  await korean.getByRole('button', { name: '받기' }).click();
+  await thai.getByText('พร้อมคุย').or(thai.locator('#status')).first().waitFor();
+  await thai.waitForFunction(() => document.querySelectorAll('#lines p').length >= 2, null, { timeout: 30000 });
+  await korean.waitForFunction(() => /님의 말을 듣는 중/.test(document.querySelector('#status')?.textContent), null, { timeout: 30000 });
+  await korean.shot('7-call-korean');
+  await thai.shot('8-call-thai');
+  await thai.getByRole('button', { name: 'ปิดไมค์' }).click();
+  await thai.getByRole('button', { name: 'เปิดไมค์' }).waitFor();
+
+  // the Korean phone loses its page and comes back into the same call
+  await korean.reload();
+  await korean.getByRole('button', { name: '다시 참여' }).click();
+  await korean.locator('#status').waitFor();
+
+  await thai.getByRole('button', { name: 'วางสาย' }).click();
+  await thai.getByText('คุยกับ 민지 1 นาที').waitFor();
+  await korean.getByText('นก 님과 1분 통화').waitFor();
+  await thai.shot('9-after');
+  await thai.getByRole('button', { name: 'ลบข้อความของสายนี้' }).click();
+  await thai.getByRole('button', { name: 'กดอีกครั้งเพื่อลบให้ทั้งสองฝ่าย' }).click();
+  await thai.getByPlaceholder('พิมพ์ข้อความ').waitFor();
+  await korean.getByPlaceholder('메시지 입력').waitFor();
+  assert.equal(await korean.locator('.bubble').count(), 3);
+
+  await thai.goBack();
+  await thai.getByText('คุยกับใครดี').waitFor();
+  await thai.getByRole('button', { name: 'ตั้งค่า' }).click();
+  await thai.getByText('เหลือ 8.5 บาท').waitFor();
+  await thai.shot('10-settings');
+  assert.deepEqual(problems, []);
+  console.log(`ok: two phones chatted and called; pictures in ${shots}`);
+} finally {
+  await browser.close();
+  await app.close();
+}

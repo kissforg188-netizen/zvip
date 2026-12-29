@@ -1,0 +1,347 @@
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { AppError } from './billing.js';
+import { detectLanguage } from './languages.js';
+
+const hash = (s) => createHash('sha256').update(s).digest('hex');
+const secret = () => randomBytes(32).toString('base64url');
+const INVITE_DAYS = 7;
+const AUDIO_TTL_MS = 5 * 60_000;
+
+export function createService({ db, billing, provider, config, push }) {
+  const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
+  const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker }
+
+  const one = async (sql, params) => (await db.query(sql, params))[0];
+  const members = (roomId) => db.query(
+    'SELECT u.id,u.name,u.lang,u.voice FROM room_members m JOIN users u ON u.id=m.user_id WHERE m.room_id=$1 ORDER BY u.id', [roomId]);
+
+  async function roomFor(userId, roomId) {
+    const people = await members(roomId);
+    if (!people.some((p) => p.id === userId)) throw new AppError('not_found', 404);
+    return people;
+  }
+  const broadcast = (people, event) => { for (const p of people) push(p.id, event); };
+
+  // ---- people and invites ----
+  function cleanProfile({ name, lang, voice }) {
+    const clean = String(name ?? '').trim().slice(0, 40);
+    if (!clean) throw new AppError('name_required');
+    if (!config.enabledLangs.includes(lang)) throw new AppError('bad_language');
+    if (voice !== 'male' && voice !== 'female') throw new AppError('bad_voice');
+    return { name: clean, lang, voice };
+  }
+  async function signup(profile, { code, invite }) {
+    const p = cleanProfile(profile);
+    const invited = invite && await one('SELECT 1 FROM invites WHERE token_hash=$1 AND used_by IS NULL AND expires_at>now()', [hash(invite)]);
+    if (!invited && config.signupCode && code !== config.signupCode) throw new AppError('bad_code', 403);
+    const token = secret();
+    const id = randomUUID();
+    await db.query('INSERT INTO users(id,name,lang,voice,token_hash) VALUES($1,$2,$3,$4,$5)', [id, p.name, p.lang, p.voice, hash(token)]);
+    if (config.price.starterCredit) await billing.credit(id, config.price.starterCredit, 'starter', `starter:${id}`);
+    return { id, token };
+  }
+  const userByToken = (token) => token ? one('SELECT id,name,lang,voice FROM users WHERE token_hash=$1', [hash(token)]) : undefined;
+  async function updateProfile(userId, profile) {
+    const p = cleanProfile(profile);
+    await db.query('UPDATE users SET name=$2,lang=$3,voice=$4 WHERE id=$1', [userId, p.name, p.lang, p.voice]);
+    for (const peer of await db.query(
+      'SELECT DISTINCT b.user_id FROM room_members a JOIN room_members b ON a.room_id=b.room_id WHERE a.user_id=$1', [userId])) push(peer.user_id, { type: 'rooms' });
+  }
+  async function createInvite(userId) {
+    const token = secret();
+    await db.query(`INSERT INTO invites(token_hash,created_by,expires_at) VALUES($1,$2,now()+make_interval(days=>${INVITE_DAYS}))`, [hash(token), userId]);
+    return token;
+  }
+  const inviteInfo = (token) => one(
+    'SELECT u.name,u.lang FROM invites i JOIN users u ON u.id=i.created_by WHERE i.token_hash=$1 AND i.used_by IS NULL AND i.expires_at>now()', [hash(token)]);
+  async function acceptInvite(userId, token) {
+    const { roomId, host } = await db.tx(async (t) => {
+      const [inv] = await t.query('SELECT * FROM invites WHERE token_hash=$1 AND used_by IS NULL AND expires_at>now() FOR UPDATE', [hash(token)]);
+      if (!inv) throw new AppError('invite_invalid', 404);
+      if (inv.created_by === userId) throw new AppError('invite_own');
+      const [known] = await t.query(
+        'SELECT a.room_id FROM room_members a JOIN room_members b ON a.room_id=b.room_id WHERE a.user_id=$1 AND b.user_id=$2', [userId, inv.created_by]);
+      const id = known?.room_id ?? randomUUID();
+      if (!known) {
+        await t.query('INSERT INTO rooms(id) VALUES($1)', [id]);
+        await t.query('INSERT INTO room_members(room_id,user_id) VALUES($1,$2),($1,$3)', [id, userId, inv.created_by]);
+      }
+      await t.query('UPDATE invites SET used_by=$2 WHERE token_hash=$1', [inv.token_hash, userId]);
+      return { roomId: id, host: inv.created_by };
+    });
+    push(host, { type: 'rooms' });
+    return roomId;
+  }
+
+  // ---- messages ----
+  async function withTranslations(rows) {
+    if (!rows.length) return [];
+    const tr = await db.query('SELECT message_id,lang,text FROM message_translations WHERE message_id = ANY($1)', [rows.map((r) => r.id)]);
+    return rows.map((r) => ({
+      id: r.id, seq: Number(r.seq), roomId: r.room_id, senderId: r.sender_id, callId: r.call_id, clientId: r.client_id,
+      lang: r.lang, text: r.text, status: r.status, at: r.created_at,
+      translations: Object.fromEntries(tr.filter((x) => x.message_id === r.id).map((x) => [x.lang, x.text])),
+    }));
+  }
+  const messageById = async (id) => (await withTranslations(await db.query('SELECT * FROM messages WHERE id=$1', [id])))[0];
+
+  async function listRooms(userId) {
+    const rows = await db.query(
+      `SELECT m.room_id, u.id, u.name, u.lang, u.voice FROM room_members m JOIN room_members o ON o.room_id=m.room_id AND o.user_id<>m.user_id
+       JOIN users u ON u.id=o.user_id WHERE m.user_id=$1`, [userId]);
+    const last = await withTranslations(await db.query(
+      'SELECT DISTINCT ON (room_id) * FROM messages WHERE room_id = ANY($1) ORDER BY room_id, seq DESC', [rows.map((r) => r.room_id)]));
+    return rows.map((r) => ({ id: r.room_id, peer: { id: r.id, name: r.name, lang: r.lang, voice: r.voice }, last: last.find((m) => m.roomId === r.room_id) ?? null }))
+      .sort((a, b) => (b.last?.seq ?? 0) - (a.last?.seq ?? 0));
+  }
+  async function listMessages(userId, roomId, { before, callId }) {
+    await roomFor(userId, roomId);
+    const rows = await db.query(
+      `SELECT * FROM messages WHERE room_id=$1 AND ($2::bigint IS NULL OR seq<$2) AND ($3::text IS NULL OR call_id=$3) ORDER BY seq DESC LIMIT 50`,
+      [roomId, before ?? null, callId ?? null]);
+    return withTranslations(rows.reverse());
+  }
+
+  // Translate a stored message into every language the room reads, except the one it is in.
+  async function translateMessage(message, people, payerId) {
+    const sender = people.find((p) => p.id === message.senderId);
+    const targets = [...new Set(people.map((p) => p.lang))].filter((l) => l !== message.lang);
+    const earlier = await db.query('SELECT text FROM messages WHERE room_id=$1 AND seq<$2 ORDER BY seq DESC LIMIT 4', [message.roomId, message.seq]);
+    const context = earlier.reverse().map((r) => r.text.slice(0, 300));
+    await billing.assertUnderCostCap();
+    await Promise.all(targets.map(async (to) => {
+      const r = await provider.translate({ text: message.text, from: message.lang, to, speaker: sender, context });
+      await billing.recordUsage({ ...r, userId: payerId, callId: message.callId, kind: 'translate', provider: provider.name, from: message.lang, to });
+      await db.query('INSERT INTO message_translations(message_id,lang,text) VALUES($1,$2,$3) ON CONFLICT (message_id,lang) DO UPDATE SET text=EXCLUDED.text', [message.id, to, r.text]);
+    }));
+    await db.query("UPDATE messages SET status='done' WHERE id=$1", [message.id]);
+    const done = await messageById(message.id);
+    if (done) broadcast(people, { type: 'message', message: done });
+    return done;
+  }
+
+  async function runText(message, people, attempt) {
+    let ref = null;
+    try {
+      ref = await billing.chargeText(message.senderId, message.id, attempt);
+      return await translateMessage(message, people, message.senderId);
+    } catch (error) {
+      if (ref) await billing.refund(message.senderId, config.price.text, ref);
+      await db.query("UPDATE messages SET status='failed' WHERE id=$1", [message.id]);
+      broadcast(people, { type: 'message', message: { ...message, status: 'failed' } });
+      push(message.senderId, { type: 'error', code: error instanceof AppError ? error.code : 'server_error' });
+      if (!(error instanceof AppError)) console.error('text failed', error);
+    }
+  }
+
+  async function sendText(userId, roomId, { text, clientId }) {
+    const people = await roomFor(userId, roomId);
+    const clean = String(text ?? '').trim();
+    if (!clean || clean.length > 1000) throw new AppError('bad_text');
+    if (!/^[\w-]{8,64}$/.test(clientId ?? '')) throw new AppError('bad_client_id');
+    const me = people.find((p) => p.id === userId);
+    const lang = detectLanguage(clean, me.lang, people.map((p) => p.lang));
+    const id = randomUUID();
+    const [row] = await db.query(
+      `INSERT INTO messages(id,room_id,sender_id,client_id,lang,text,status) VALUES($1,$2,$3,$4,$5,$6,'pending')
+       ON CONFLICT (sender_id,client_id) DO NOTHING RETURNING *`, [id, roomId, userId, clientId, lang, clean]);
+    if (!row) { // the phone sent it again after a lost connection
+      return (await withTranslations(await db.query('SELECT * FROM messages WHERE sender_id=$1 AND client_id=$2', [userId, clientId])))[0];
+    }
+    const [message] = await withTranslations([row]);
+    broadcast(people, { type: 'message', message });
+    track(runText(message, people, 1));
+    return message;
+  }
+  async function retryText(userId, messageId) {
+    const row = await one(
+      "UPDATE messages SET status='pending', attempt=attempt+1 WHERE id=$1 AND sender_id=$2 AND status='failed' AND call_id IS NULL RETURNING *", [messageId, userId]);
+    if (!row) throw new AppError('not_found', 404);
+    const people = await members(row.room_id);
+    const [message] = await withTranslations([row]);
+    broadcast(people, { type: 'message', message });
+    track(runText(message, people, row.attempt));
+    return message;
+  }
+
+  // ---- calls ----
+  const callView = (c) => ({ id: c.id, roomId: c.room_id, callerId: c.caller_id, status: c.status, answeredAt: c.answered_at, endedAt: c.ended_at, reason: c.end_reason, minutes: c.minutes_billed });
+  const currentCall = (userId) => one(
+    "SELECT c.* FROM calls c JOIN room_members m ON m.room_id=c.room_id WHERE m.user_id=$1 AND c.status<>'ended' LIMIT 1", [userId]);
+  const pushCall = async (c) => broadcast(await members(c.room_id), { type: 'call', call: callView(c) });
+
+  async function startCall(userId, roomId) {
+    const people = await roomFor(userId, roomId);
+    if (await billing.balance(userId) < config.price.callMinute) throw new AppError('no_credit', 402);
+    await billing.assertUnderCostCap();
+    const c = await db.tx(async (t) => {
+      const ids = people.map((p) => p.id);
+      await t.query('SELECT id FROM users WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids]);
+      const busy = await t.query("SELECT 1 FROM calls c JOIN room_members m ON m.room_id=c.room_id WHERE m.user_id = ANY($1) AND c.status<>'ended'", [ids]);
+      if (busy.length) throw new AppError('line_busy', 409);
+      return (await t.query("INSERT INTO calls(id,room_id,caller_id,status) VALUES($1,$2,$3,'ringing') RETURNING *", [randomUUID(), roomId, userId]))[0];
+    });
+    live.set(c.id, { chains: new Map(), drops: new Map(), ring: setTimeout(() => track(endCall(c.id, 'missed')), config.ringSeconds * 1000) });
+    await pushCall(c);
+    return callView(c);
+  }
+
+  async function answerCall(userId, callId) {
+    const c = await one('SELECT * FROM calls WHERE id=$1', [callId]);
+    if (!c) throw new AppError('not_found', 404);
+    await roomFor(userId, c.room_id);
+    if (c.caller_id === userId) throw new AppError('not_allowed', 403);
+    const active = await one("UPDATE calls SET status='active',answered_at=now() WHERE id=$1 AND status='ringing' RETURNING *", [callId]);
+    if (!active) throw new AppError('call_over', 409);
+    const state = live.get(callId);
+    clearTimeout(state?.ring);
+    if (!await billMinute(active, 1)) return callView(await one('SELECT * FROM calls WHERE id=$1', [callId]));
+    let minute = 1;
+    if (state) state.meter = setInterval(() => track(billMinute(active, ++minute)), config.minuteMs);
+    await pushCall({ ...active, minutes_billed: 1 });
+    return callView({ ...active, minutes_billed: 1 });
+  }
+
+  // Each started minute is charged to the caller, once, at its start.
+  async function billMinute(c, minute) {
+    try {
+      await billing.charge(c.caller_id, config.price.callMinute, 'call', `call:${c.id}:${minute}`);
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error('billing failed', error);
+      await endCall(c.id, error.code === 'no_credit' ? 'no_credit' : 'server_error');
+      return false;
+    }
+    await db.query('UPDATE calls SET minutes_billed=$2 WHERE id=$1', [c.id, minute]);
+    const left = await billing.balance(c.caller_id);
+    push(c.caller_id, { type: 'balance', balance: left, lastMinute: left < config.price.callMinute });
+    return true;
+  }
+
+  async function endCall(callId, reason) {
+    const c = await one("UPDATE calls SET status='ended',ended_at=now(),end_reason=$2 WHERE id=$1 AND status<>'ended' RETURNING *", [callId, reason]);
+    const state = live.get(callId);
+    if (state) {
+      clearTimeout(state.ring); clearInterval(state.meter); for (const d of state.drops.values()) clearTimeout(d);
+      live.delete(callId);
+    }
+    if (c) await pushCall(c);
+  }
+  async function hangUp(userId, callId) {
+    const c = await one('SELECT * FROM calls WHERE id=$1', [callId]);
+    if (!c) throw new AppError('not_found', 404);
+    await roomFor(userId, c.room_id);
+    await endCall(callId, c.status === 'ringing' ? (c.caller_id === userId ? 'cancelled' : 'declined') : 'hangup');
+  }
+
+  // One spoken sentence: speech to text, translate, then a voice in the listener's language.
+  async function utterance(userId, callId, wav, clientId) {
+    const c = await one("SELECT * FROM calls WHERE id=$1 AND status='active'", [callId]);
+    const state = live.get(callId);
+    if (!c || !state) throw new AppError('call_over', 409);
+    const people = await roomFor(userId, c.room_id);
+    const seconds = wavSeconds(wav);
+    if (!/^[\w-]{8,64}$/.test(clientId ?? '')) throw new AppError('bad_client_id');
+    const previous = state.chains.get(userId) ?? Promise.resolve();
+    const job = previous.then(() => speakJob(c, people, userId, wav, seconds, clientId)); // in order, per speaker
+    state.chains.set(userId, job);
+    track(job);
+  }
+  async function speakJob(c, people, userId, wav, seconds, clientId) {
+    const speaker = people.find((p) => p.id === userId);
+    const usage = { userId: c.caller_id, callId: c.id, provider: provider.name };
+    const stage = (s) => broadcast(people, { type: 'stage', callId: c.id, speakerId: userId, stage: s });
+    let shown = false;
+    try {
+      stage('translating');
+      await billing.assertUnderCostCap();
+      const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
+      await billing.recordUsage({ ...heard, ...usage, kind: 'stt', from: speaker.lang });
+      if (!heard.text) return;
+      const [row] = await db.query(
+        `INSERT INTO messages(id,room_id,sender_id,call_id,client_id,lang,text,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending')
+         ON CONFLICT (sender_id,client_id) DO NOTHING RETURNING *`, [randomUUID(), c.room_id, userId, c.id, clientId, speaker.lang, heard.text.slice(0, 1000)]);
+      if (!row) return;
+      const [message] = await withTranslations([row]);
+      shown = message;
+      const done = await translateMessage(message, people, c.caller_id);
+      if (!done) return; // deleted meanwhile
+      for (const listener of people.filter((p) => p.id !== userId)) {
+        const text = done.translations[listener.lang];
+        if (!text) continue; // same language on both ends: nothing to voice
+        const voiced = await provider.speak({ text, voice: speaker.voice, lang: listener.lang });
+        await billing.recordUsage({ ...voiced, ...usage, kind: 'tts', from: speaker.lang, to: listener.lang });
+        const id = randomUUID();
+        audio.set(id, { roomId: c.room_id, data: voiced.audio, mime: voiced.mime });
+        setTimeout(() => audio.delete(id), AUDIO_TTL_MS).unref();
+        push(listener.id, { type: 'audio', callId: c.id, messageId: done.id, url: `/api/audio/${id}` });
+      }
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error('utterance failed', error);
+      if (shown) {
+        await db.query("UPDATE messages SET status='failed' WHERE id=$1 AND status='pending'", [shown.id]);
+        const m = await messageById(shown.id);
+        if (m) broadcast(people, { type: 'message', message: m });
+      }
+      push(userId, { type: 'error', code: error instanceof AppError ? error.code : 'server_error' });
+    } finally {
+      stage('idle');
+    }
+  }
+  async function getAudio(userId, id) {
+    const a = audio.get(id);
+    if (!a) throw new AppError('not_found', 404);
+    await roomFor(userId, a.roomId);
+    return a;
+  }
+  async function deleteCallMessages(userId, callId) {
+    const c = await one('SELECT * FROM calls WHERE id=$1', [callId]);
+    if (!c) throw new AppError('not_found', 404);
+    const people = await roomFor(userId, c.room_id);
+    await db.query('DELETE FROM messages WHERE call_id=$1', [callId]);
+    broadcast(people, { type: 'call_deleted', callId, roomId: c.room_id });
+  }
+
+  // ---- connection state ----
+  async function onOffline(userId) {
+    const c = await currentCall(userId);
+    const state = c && live.get(c.id);
+    if (!state || state.drops.has(userId)) return;
+    state.drops.set(userId, setTimeout(() => track(endCall(c.id, 'dropped')), config.dropGraceSeconds * 1000));
+  }
+  async function onOnline(userId) {
+    const c = await currentCall(userId);
+    const state = c && live.get(c.id);
+    if (state) { clearTimeout(state.drops.get(userId)); state.drops.delete(userId); }
+    return c ? callView(c) : null;
+  }
+
+  const running = new Set();
+  function track(p) {
+    const q = p.catch((error) => console.error('background job failed', error)).finally(() => running.delete(q));
+    running.add(q);
+    return q;
+  }
+
+  return {
+    signup, userByToken, updateProfile, createInvite, inviteInfo, acceptInvite,
+    listRooms, listMessages, sendText, retryText,
+    startCall, answerCall, hangUp, utterance, getAudio, deleteCallMessages, onOffline, onOnline,
+    idle: async () => { while (running.size) await Promise.all(running); },
+    // Calls cannot survive a restart: their timers are gone. Minutes already used stay billed.
+    recover: async () => {
+      await db.query("UPDATE calls SET status='ended',ended_at=now(),end_reason='server_error' WHERE status<>'ended'");
+      await db.query("UPDATE messages SET status='failed' WHERE status='pending'");
+    },
+    stop: () => { for (const s of live.values()) { clearTimeout(s.ring); clearInterval(s.meter); for (const d of s.drops.values()) clearTimeout(d); } },
+  };
+}
+
+// The app always records 16 kHz mono 16-bit WAV. Length is measured here, never taken from the phone.
+export function wavSeconds(b) {
+  const ok = b.length > 44 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 16) === 'WAVEfmt '
+    && b.readUInt16LE(20) === 1 && b.readUInt16LE(22) === 1 && b.readUInt32LE(24) === 16000 && b.readUInt16LE(34) === 16;
+  if (!ok) throw new AppError('bad_audio');
+  const seconds = (b.length - 44) / 32000;
+  if (seconds < 0.2 || seconds > 31) throw new AppError('bad_audio');
+  return seconds;
+}

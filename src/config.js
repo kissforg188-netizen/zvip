@@ -1,0 +1,56 @@
+// Money is kept as whole micro-baht (1 baht = 1,000,000) so sums never drift.
+export const baht = (n) => Math.round(Number(n) * 1e6);
+
+const num = (env, key, fallback) => {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${key} must be a number of 0 or more`);
+  return n;
+};
+
+export function loadConfig(env = process.env) {
+  const production = env.NODE_ENV === 'production';
+  const config = {
+    production,
+    port: num(env, 'PORT', 3000),
+    databaseUrl: env.DATABASE_URL || '',
+    dataDir: env.DATA_DIR || 'data/db',
+    signupCode: env.SIGNUP_CODE || '',
+    adminToken: env.ADMIN_TOKEN || '',
+    enabledLangs: (env.ENABLED_LANGS || 'th,ko').split(',').map((s) => s.trim()).filter(Boolean),
+    maxplus: {
+      key: env.MAXPLUS_API_KEY || '',
+      speechKey: env.MAXPLUS_SPEECH_KEY || env.MAXPLUS_API_KEY || '',
+      baseUrl: 'https://api.maxplus-ai.cc',
+      translateModel: env.TRANSLATE_MODEL || 'claude-sonnet-5-5',
+      sttModel: env.STT_MODEL || 'gemini-stt',
+      ttsModel: env.TTS_MODEL || 'gemini-tts',
+      voices: { male: env.VOICE_MALE || 'Orbit', female: env.VOICE_FEMALE || 'Capella' },
+      jobsPerMinute: num(env, 'SPEECH_JOBS_PER_MINUTE', 20),
+    },
+    // What MaxPlus charges us. Checked on its price pages 2026-12-29.
+    cost: {
+      sttPerMinute: baht(num(env, 'COST_STT_PER_MINUTE', 0.12)),
+      sttMinSeconds: 5,
+      ttsPer1000Chars: baht(num(env, 'COST_TTS_PER_1000_CHARS', 0.25)),
+      ttsMinimum: baht(0.0167),
+      inputPerMTok: baht(num(env, 'COST_INPUT_PER_MTOK', 3.93)),
+      outputPerMTok: baht(num(env, 'COST_OUTPUT_PER_MTOK', 19.67)),
+    },
+    // What our users pay.
+    price: {
+      callMinute: baht(num(env, 'CALL_PRICE_PER_MINUTE', 1.5)),
+      text: baht(num(env, 'TEXT_PRICE', 0.02)),
+      freeTextsPerDay: num(env, 'FREE_TEXTS_PER_DAY', 100),
+      starterCredit: baht(num(env, 'STARTER_CREDIT', 10)),
+    },
+    dailyCostCap: baht(num(env, 'DAILY_COST_CAP', 50)),
+    ringSeconds: 45,
+    dropGraceSeconds: 20,
+    minuteMs: 60_000,
+  };
+  if (production && !config.signupCode) throw new Error('SIGNUP_CODE is required in production');
+  if (config.adminToken && config.adminToken.length < 24) throw new Error('ADMIN_TOKEN must be at least 24 characters');
+  return config;
+}

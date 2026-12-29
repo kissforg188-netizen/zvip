@@ -1,0 +1,204 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { loadConfig } from './config.js';
+import { openDb } from './db.js';
+import { AppError, createBilling } from './billing.js';
+import { createService } from './service.js';
+import { createMaxPlus } from './providers/maxplus.js';
+import { createMock } from './providers/mock.js';
+import { enabledLanguages } from './languages.js';
+
+const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const HEADERS = {
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
+
+async function readBody(req, limit) {
+  const parts = [];
+  let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > limit) throw new AppError('too_large', 413);
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
+}
+async function readJson(req) {
+  try {
+    const data = JSON.parse((await readBody(req, 20_000)).toString() || '{}');
+    if (data && typeof data === 'object') return data;
+  } catch (error) { if (error instanceof AppError) throw error; }
+  throw new AppError('bad_json');
+}
+const cookieToken = (req) => /(?:^|;\s*)session=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1];
+const sameOrigin = (req) => {
+  try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
+};
+
+export async function startServer(config, { provider } = {}) {
+  const languages = enabledLanguages(config.enabledLangs);
+  const db = await openDb(config);
+  const billing = createBilling(db, config);
+  const ai = provider ?? (config.maxplus.key ? createMaxPlus(config) : createMock());
+  const sockets = new Map(); // userId -> Set of sockets
+  const push = (userId, event) => { for (const s of sockets.get(userId) ?? []) if (s.readyState === 1) s.send(JSON.stringify(event)); };
+  const service = createService({ db, billing, provider: ai, config, push });
+  await service.recover();
+
+  const tries = new Map(); // signups per address in the last ten minutes
+  setInterval(() => tries.clear(), 600_000).unref();
+
+  const view = { languages, demo: ai.name === 'mock', prices: { callMinute: config.price.callMinute, text: config.price.text, freeTextsPerDay: config.price.freeTextsPerDay } };
+
+  async function api(req, res, url) {
+    const path = url.pathname.slice(4);
+    const m = req.method;
+    const send = (data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
+
+    if (path.startsWith('/admin/')) {
+      const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+      if (!config.adminToken || !given || !same(given, config.adminToken)) throw new AppError('not_found', 404);
+      if (m === 'GET' && path === '/admin/summary') return send(await billing.summary());
+      if (m === 'GET' && path === '/admin/users') {
+        const users = await db.query('SELECT u.id,u.name,u.lang,u.created_at,COALESCE(SUM(l.amount),0) AS balance FROM users u LEFT JOIN ledger l ON l.user_id=u.id GROUP BY u.id ORDER BY u.created_at DESC LIMIT 200');
+        return send(users.map((u) => ({ ...u, balance: Number(u.balance) / 1e6 })));
+      }
+      if (m === 'POST' && path === '/admin/topup') {
+        const { userId, baht, ref } = await readJson(req);
+        if (!Number.isFinite(baht) || baht <= 0 || baht > 100_000 || !/^[\w.-]{4,80}$/.test(ref ?? '')) throw new AppError('bad_topup');
+        if (!(await db.query('SELECT 1 FROM users WHERE id=$1', [userId])).length) throw new AppError('not_found', 404);
+        const added = await billing.credit(userId, Math.round(baht * 1e6), 'topup', `topup:${ref}`);
+        push(userId, { type: 'balance', balance: await billing.balance(userId) });
+        return send({ added, balance: await billing.balance(userId) / 1e6 });
+      }
+      throw new AppError('not_found', 404);
+    }
+
+    if (m !== 'GET' && !sameOrigin(req)) throw new AppError('bad_origin', 403);
+    let match;
+    if (m === 'GET' && (match = /^\/invites\/([\w-]{20,64})$/.exec(path))) return send({ invite: await service.inviteInfo(match[1]) ?? null });
+    if (m === 'POST' && path === '/signup') {
+      const ip = req.socket.remoteAddress;
+      const n = (tries.get(ip) ?? 0) + 1;
+      tries.set(ip, n);
+      if (n > 30) throw new AppError('slow_down', 429);
+      const body = await readJson(req);
+      const { id, token } = await service.signup(body, body);
+      res.setHeader('Set-Cookie', `session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000${config.production ? '; Secure' : ''}`);
+      return send({ id });
+    }
+
+    const user = await service.userByToken(cookieToken(req));
+    if (m === 'GET' && path === '/me') return send({ ...view, user: user ? { ...user, balance: await billing.balance(user.id) } : null });
+    if (!user) throw new AppError('signed_out', 401);
+
+    if (m === 'PATCH' && path === '/me') { await service.updateProfile(user.id, await readJson(req)); return send({}); }
+    if (m === 'GET' && path === '/credit') return send({ balance: await billing.balance(user.id), history: await billing.history(user.id) });
+    if (m === 'POST' && path === '/invites') return send({ token: await service.createInvite(user.id) });
+    if (m === 'POST' && (match = /^\/invites\/([\w-]{20,64})\/accept$/.exec(path))) return send({ roomId: await service.acceptInvite(user.id, match[1]) });
+    if (m === 'GET' && path === '/rooms') return send(await service.listRooms(user.id));
+    if ((match = /^\/rooms\/([\w-]{36})\/messages$/.exec(path))) {
+      if (m === 'POST') return send(await service.sendText(user.id, match[1], await readJson(req)));
+      const before = Number(url.searchParams.get('before')) || undefined;
+      if (m === 'GET') return send(await service.listMessages(user.id, match[1], { before, callId: url.searchParams.get('call') || undefined }));
+    }
+    if (m === 'POST' && (match = /^\/messages\/([\w-]{36})\/retry$/.exec(path))) return send(await service.retryText(user.id, match[1]));
+    if (m === 'POST' && (match = /^\/rooms\/([\w-]{36})\/call$/.exec(path))) return send(await service.startCall(user.id, match[1]));
+    if ((match = /^\/calls\/([\w-]{36})\/(answer|end|speech|messages)$/.exec(path))) {
+      if (m === 'POST' && match[2] === 'answer') return send(await service.answerCall(user.id, match[1]));
+      if (m === 'POST' && match[2] === 'end') { await service.hangUp(user.id, match[1]); return send({}); }
+      if (m === 'POST' && match[2] === 'speech') {
+        await service.utterance(user.id, match[1], await readBody(req, 1_100_000), url.searchParams.get('id'));
+        return send({}, 202);
+      }
+      if (m === 'DELETE' && match[2] === 'messages') { await service.deleteCallMessages(user.id, match[1]); return send({}); }
+    }
+    if (m === 'GET' && (match = /^\/audio\/([\w-]{36})$/.exec(path))) {
+      const a = await service.getAudio(user.id, match[1]);
+      res.writeHead(200, { 'Content-Type': a.mime, 'Cache-Control': 'no-store' });
+      return res.end(a.data);
+    }
+    throw new AppError('not_found', 404);
+  }
+
+  async function file(res, pathname) {
+    const rel = pathname === '/' || pathname.startsWith('/i/') ? 'index.html' : decodeURIComponent(pathname);
+    const full = normalize(join(PUBLIC, rel));
+    if (!full.startsWith(PUBLIC.endsWith(sep) ? PUBLIC : PUBLIC + sep) || !MIME[extname(full)]) throw new AppError('not_found', 404);
+    const data = await readFile(full).catch(() => { throw new AppError('not_found', 404); });
+    res.writeHead(200, { 'Content-Type': MIME[extname(full)], 'Cache-Control': 'no-cache' });
+    res.end(data);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    for (const [k, v] of Object.entries(HEADERS)) res.setHeader(k, v);
+    try {
+      const url = new URL(req.url, 'http://local');
+      if (url.pathname === '/healthz') { await db.query('SELECT 1'); return res.end('ok'); }
+      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (req.method !== 'GET') throw new AppError('not_found', 404);
+      await file(res, url.pathname);
+    } catch (error) {
+      const known = error instanceof AppError;
+      if (!known) console.error(req.method, req.url.split('?')[0].replace(/^\/i\/.*/, '/i/…'), error);
+      if (res.headersSent) return res.end();
+      res.writeHead(known ? error.status : 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: known ? error.code : 'server_error' }));
+    }
+  });
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+  server.on('upgrade', async (req, socket, head) => {
+    socket.on('error', () => {});
+    try {
+      const user = req.url === '/ws' && sameOrigin(req) && await service.userByToken(cookieToken(req));
+      if (!user) return socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      wss.handleUpgrade(req, socket, head, async (ws) => {
+        const mine = sockets.get(user.id) ?? new Set();
+        sockets.set(user.id, mine.add(ws));
+        ws.alive = true;
+        ws.on('pong', () => { ws.alive = true; });
+        ws.on('error', () => {});
+        ws.on('close', () => {
+          mine.delete(ws);
+          if (!mine.size) { sockets.delete(user.id); if (!closing) service.onOffline(user.id).catch(console.error); }
+        });
+        const call = await service.onOnline(user.id).catch(() => null);
+        ws.send(JSON.stringify({ type: 'hello', call }));
+      });
+    } catch (error) { console.error('upgrade', error); socket.destroy(); }
+  });
+  let closing = false;
+  const beat = setInterval(() => {
+    for (const ws of wss.clients) { if (!ws.alive) ws.terminate(); else { ws.alive = false; ws.ping(); } }
+  }, 15_000);
+
+  await new Promise((resolve) => server.listen(config.port, resolve));
+  return {
+    port: server.address().port, service, billing, db,
+    async close() {
+      closing = true;
+      clearInterval(beat); service.stop();
+      for (const ws of wss.clients) ws.terminate();
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+      await service.idle();
+      await db.close();
+    },
+  };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const config = loadConfig();
+  const app = await startServer(config);
+  console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
+}
