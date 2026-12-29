@@ -2,12 +2,13 @@
 const START_BLOCKS = 4;      // ~120 ms of voice starts a sentence
 const END_SILENCE = 0.6;     // seconds of quiet that end it
 const PRE_ROLL = 0.3;        // seconds kept from before the start, so the first sound is not cut
-const MAX_SECONDS = 25;
+const LONG = 7, SHORT_SILENCE = 0.3; // after this many seconds a shorter pause is enough, so the listener does not wait
+const MAX_SECONDS = 14;
 const RATE = 16000;
 
 export class SentenceDetector {
   constructor(sampleRate, onSentence, onTalking = () => {}) {
-    Object.assign(this, { sampleRate, onSentence, onTalking, noise: 0.004 });
+    Object.assign(this, { sampleRate, onSentence, onTalking, noise: 0.004, recent: [], turn: 0 });
     this.reset();
   }
   reset() { this.pre = []; this.blocks = []; this.loud = 0; this.quiet = 0; this.talking = false; }
@@ -16,10 +17,15 @@ export class SentenceDetector {
     let sum = 0;
     for (const s of block) sum += s * s;
     const level = Math.sqrt(sum / block.length);
-    const threshold = Math.max(0.012, this.noise * 3);
+    // A noisy room: speech always has gaps, so the quietest tenth of the last 3 seconds is the room itself.
+    this.recent.push(level);
+    if (this.recent.length * seconds > 3) {
+      this.recent.shift();
+      if (++this.turn % 10 === 0) this.noise = [...this.recent].sort((a, b) => a - b)[Math.floor(this.recent.length / 10)];
+    }
+    const threshold = Math.min(0.15, Math.max(0.012, this.noise * 3));
     const voiced = level > (this.talking ? threshold * 0.7 : threshold);
     if (!this.talking) {
-      if (!voiced) this.noise = this.noise * 0.95 + level * 0.05;
       this.pre.push(block);
       while (this.pre.length * seconds > PRE_ROLL + START_BLOCKS * seconds) this.pre.shift();
       this.loud = voiced ? this.loud + 1 : 0;
@@ -28,7 +34,8 @@ export class SentenceDetector {
     }
     this.blocks.push(block);
     this.quiet = voiced ? 0 : this.quiet + seconds;
-    if (this.quiet >= END_SILENCE || this.blocks.length * seconds >= MAX_SECONDS) this.finish();
+    const length = this.blocks.length * seconds;
+    if (this.quiet >= (length > LONG ? SHORT_SILENCE : END_SILENCE) || length >= MAX_SECONDS) this.finish();
   }
   finish() {
     const { blocks, sampleRate } = this;
@@ -187,7 +194,7 @@ export class CallAudio {
     this.meter.getFloatTimeDomainData(this.level);
     const loud = Math.sqrt(this.level.reduce((sum, s) => sum + s * s, 0) / this.level.length);
     this.real = Math.max(this.real, loud);
-    if (loud > 0.006) this.peerUntil = performance.now() + 350;
+    if (loud > 0.006 && !this.peerSilent) this.peerUntil = performance.now() + 350;
     return performance.now() < this.peerUntil;
   }
   mute(on) {

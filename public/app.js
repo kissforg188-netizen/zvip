@@ -244,6 +244,7 @@ const screens = {
       h('div', { class: 'pair' },
         h('button', { id: 'mute', css: { color: '#16202B' }, onclick: () => { audio?.mute(!audio.muted); drawCall(); } }),
         h('button', { id: 'camera', css: { color: '#16202B' }, onclick: act(toggleCamera) })),
+      h('button', { id: 'real', class: 'plain', onclick: () => { localStorage.setItem('real', wantsReal() ? 'off' : 'on'); realVoice(); drawCall(); } }),
       h('button', { class: 'red', onclick: act(endCall) }, icon('end'), t('hang_up')));
   },
   after() {
@@ -337,6 +338,7 @@ function drawCall() {
   lines.replaceChildren(...state.lines.map((m) => h('p', {}, h('strong', {}, m.senderId === me.id ? t('you') : peer.name), ' ', reading(m).main)));
   lines.scrollTop = lines.scrollHeight;
   document.querySelector('#mute').replaceChildren(icon('mic'), t(audio?.muted ? 'unmute' : 'mute'));
+  document.querySelector('#real').replaceChildren(t(wantsReal() ? 'real_off' : 'real_on'));
   document.querySelector('#camera').replaceChildren(icon('camera'), t(camera?.on ? 'cam_off' : 'cam_on'));
 }
 function drawVideo() {
@@ -465,6 +467,7 @@ function openCamera(call) {
     onEar: (ok) => { if (state.deaf === !ok) return; state.deaf = !ok; signal({ sound: ok ? 'real voice plays' : 'real voice needs a tap' }); drawCall(); },
     onLink: (now) => signal({ sound: `link between phones ${now}` }),
   });
+  realVoice();
   if (audio?.live) camera.speakWith(audio.live);
 }
 async function toggleCamera() {
@@ -472,15 +475,23 @@ async function toggleCamera() {
   if (camera.on) return camera.stop();
   try { await camera.start(); } catch (error) { console.warn(error); say(t('cam_blocked')); }
 }
+// Two voices at once are hard to follow, so only the translation is heard. The person's real voice comes back when
+// translating fails, or when it is switched on with the button.
+const wantsReal = () => localStorage.getItem('real') === 'on';
+function realVoice() {
+  const off = !!state.playing || !(wantsReal() || state.untranslated);
+  if (camera) camera.ear.muted = off; // iPhones ignore the volume, not this
+  if (audio) audio.peerSilent = off;
+}
 const sendSound = (pcm) => { if (state.call?.status === 'active' && socket?.readyState === 1) socket.send(pcm); };
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
-  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {}, deaf: null });
+  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {}, deaf: null, untranslated: false });
   audio = new CallAudio({
     onSentence: (wav) => { if (state.call?.status === 'active' && !state.call.live) api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
     onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
-    onPlaying: (text) => { state.playing = text; if (camera) camera.ear.volume = text ? 0.25 : 1; drawCall(); },
+    onPlaying: (text) => { state.playing = text; realVoice(); drawCall(); },
     onWaiting: (n, text) => { if (n > 0) state.waiting.push(text); else state.waiting.shift(); drawCall(); },
     onSound: (sound) => signal({ sound }),
     onBlocked: () => drawCall(),
@@ -597,7 +608,7 @@ const handlers = {
     const r = room(m.roomId);
     if (r && (!r.last || r.last.seq <= m.seq)) r.last = m;
     if (m.roomId === state.roomId) { put(state.messages, m); drawMessages(m.senderId === me.id); }
-    if (state.call && m.callId === state.call.id) { put(state.lines, m); drawCall(); if (!spoken) voice(m); }
+    if (state.call && m.callId === state.call.id) { put(state.lines, m); if (m.senderId !== me.id && m.status !== 'pending') { state.untranslated = m.status === 'failed'; realVoice(); } drawCall(); if (!spoken) voice(m); }
     if (state.view === 'after' && m.callId === state.ended.call.id) { put(state.ended.lines, m); go('after'); }
     if (state.view === 'contacts') go('contacts');
   },

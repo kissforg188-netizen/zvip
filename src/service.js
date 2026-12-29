@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { AppError } from './billing.js';
 import { LANGUAGES, detectLanguage } from './languages.js';
 import { openLiveCall } from './livecall.js';
+import { firstGood } from './providers/google.js';
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
@@ -9,7 +10,7 @@ const INVITE_DAYS = 7;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
-export function createService({ db, billing, provider, liveProvider, config, push, pushSound, notify = async () => {}, outdated = async () => {} }) {
+export function createService({ db, billing, provider, liveProvider, ear, config, push, pushSound, notify = async () => {}, outdated = async () => {} }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
   const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
@@ -232,7 +233,7 @@ export function createService({ db, billing, provider, liveProvider, config, pus
 
   // Live translation when there is a key for it. If it fails, both phones are told and go sentence by sentence.
   async function openTranslation(call, state) {
-    if (!liveProvider) return;
+    if (!liveProvider || config.google.calls !== 'live') return;
     const people = await members(call.room_id);
     if (people.length !== 2 || people[0].lang === people[1].lang) return;
     try { await billing.assertUnderCostCap(); } catch { return; }
@@ -324,17 +325,34 @@ export function createService({ db, billing, provider, liveProvider, config, pus
       stage('translating');
       await billing.assertUnderCostCap();
       const began = Date.now();
-      const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
-      await billing.recordUsage({ ...heard, ...usage, kind: 'stt', from: speaker.lang });
+      const slow = async () => {
+        const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
+        await billing.recordUsage({ ...heard, ...usage, kind: 'stt', from: speaker.lang });
+        return heard;
+      };
+      const others = [...new Set(people.map((p) => p.lang))].filter((l) => l !== speaker.lang);
+      // Google hears and translates in one go. MaxPlus takes over when Google fails or lets us wait.
+      const heard = ear && others.length === 1 ? await firstGood([async () => {
+        const r = await ear.turn({ audio: wav, seconds, from: speaker.lang, to: others[0], speaker, context: await earlierLines(c) });
+        await billing.recordUsage({ ...r, ...usage, provider: ear.name, kind: 'turn', from: speaker.lang, to: others[0] });
+        return r;
+      }, slow], 8000) : await slow();
       const hearing = Date.now() - began;
       await previous;
-      if (!heard.text) return;
+      if (!heard.text) return console.log(`call: ${seconds.toFixed(1)} s of sound without words, ${hearing} ms`);
       const [row] = await db.query(
         `INSERT INTO messages(id,room_id,sender_id,call_id,client_id,lang,text,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending')
          ON CONFLICT (sender_id,client_id) DO NOTHING RETURNING *`, [randomUUID(), c.room_id, userId, c.id, clientId, speaker.lang, heard.text.slice(0, 1000)]);
       if (!row) return;
       const [message] = await withTranslations([row]);
       shown = message;
+      if (heard.translation) {
+        await db.query('INSERT INTO message_translations(message_id,lang,text) VALUES($1,$2,$3)', [message.id, others[0], heard.translation.slice(0, 1000)]);
+        await db.query("UPDATE messages SET status='done' WHERE id=$1", [message.id]);
+        const done = await messageById(message.id);
+        if (done) broadcast(people, { type: 'message', message: done });
+        return console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard and translated in ${hearing} ms by ${heard.model}`);
+      }
       const turn = Date.now();
       await translateMessage(message, people, c.caller_id);
       console.log(`call: ${seconds.toFixed(1)} s of speech, heard in ${hearing} ms, translated in ${Date.now() - turn} ms`);
@@ -350,6 +368,11 @@ export function createService({ db, billing, provider, liveProvider, config, pus
       await previous; // a failed sentence must not let the next one overtake
       stage('idle');
     }
+  }
+  // The last lines of this call: they explain unclear words and who is meant.
+  async function earlierLines(c) {
+    const rows = await db.query('SELECT sender_id,lang,text FROM messages WHERE call_id=$1 ORDER BY seq DESC LIMIT 8', [c.id]);
+    return rows.reverse().map((r) => `${LANGUAGES[r.lang].english} speaker: ${r.text.slice(0, 200)}`);
   }
   // A voice made here in the speaker's gender, for phones that cannot say the language or prefer it.
   async function voiceMessage(userId, callId, messageId) {

@@ -8,7 +8,7 @@ const loud = Buffer.alloc(3840); for (let i = 0; i < 1920; i++) loud.writeInt16L
 const talk = (p) => { for (let i = 0; i < 6; i++) p.ws.send(loud); for (let i = 0; i < 4; i++) p.ws.send(Buffer.alloc(3840)); };
 async function calling(options, env = {}) {
   const google = await fakeLive(options);
-  const app = await start({ GEMINI_API_KEY: 'test', LIVE_URL: google.url, ...env });
+  const app = await start({ GEMINI_API_KEY: 'test', CALL_MODE: 'live', LIVE_URL: google.url, ...env });
   const { a, b, roomId } = await app.pair();
   const sound = { a: 0, b: 0 };
   a.ws.on('message', (m, binary) => { if (binary) sound.a += m.length; }); b.ws.on('message', (m, binary) => { if (binary) sound.b += m.length; });
