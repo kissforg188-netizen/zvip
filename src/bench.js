@@ -1,4 +1,4 @@
-// Temporary: runs the lines of accuracy.js through the interpreter of calls once, with and without its guide, on the live server. Remove afterwards.
+// Temporary: checks chat translation and the interpreter of calls once after a change, on the live server. Remove afterwards.
 import { openInterpreter } from './providers/interpreter.js';
 import { LINES } from './accuracy.js';
 import { pitch, whoSpeaks } from './pitch.js';
@@ -13,29 +13,23 @@ function phone(pcm, hot) {
   return out;
 }
 
-export async function bench(config, db, provider) {
-  const { google, maxplus } = config, setup = 'bench9';
+export async function bench(config, db, provider, billing) {
+  const { google, maxplus } = config, setup = 'bench10';
   if (!google.key || (await db.query('SELECT 1 FROM checks WHERE setup=$1', [setup])).length) return;
   await db.query('INSERT INTO checks (setup) VALUES ($1) ON CONFLICT DO NOTHING', [setup]);
-  const log = (...x) => console.log(`b9 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
-  await Promise.all(['ko', 'th'].map(async (from) => {
-    const to = from === 'th' ? 'ko' : 'th', kinds = ['male', 'female'];
-    const open = (plain) => openInterpreter(google, { from, to, speaker: { voice: 'male' }, names: [], plain, log });
-    const plain = open(true), guided = open(false);
-    for (const [n, [, text]] of LINES.filter((l) => l[0] === from).entries()) {
-      try {
-        const kind = kinds[n % 2], name = maxplus.voices[kind][n % maxplus.voices[kind].length], pcm = phone(await speech(maxplus, text, name), n % 3), hz = pitch(pcm);
-        const run = async (line) => {
-          const began = Date.now(); let first = 0;
-          const heard = await line.hear(pcm).then((r) => r.text, (e) => `FAILED ${e.message}`), at = Date.now() - began;
-          const again = Date.now(), said = await line.say(text, { words() {}, sound() { first ||= Date.now() - again; } }).then((r) => r.text, (e) => `FAILED ${e.message}`);
-          return `${heard === text ? '=' : heard} (${at}) -> ${said} (${first})`;
-        };
-        const [a, b] = await Promise.all([run(plain), run(guided)]);
-        const t0 = Date.now(), wrote = await guided.say(text, { words() {} }).then((r) => `${r.text} (${Date.now() - t0}, ${r.seconds ? 'spoken' : 'written'})`, (e) => `FAILED ${e.message}`);
-        log(`${from}${n + 1}`, `${name} ${kind} ${hz} Hz ${whoSpeaks(hz, 'male')}`, text, `PLAIN ${a}`, `GUIDE ${b}`, `TEXT ${wrote}`);
-      } catch (e) { log(`${from}${n + 1}`, `FAILED ${e.message}`); }
-    }
-    plain.close(); guided.close(); log('DONE', from);
-  }));
+  const log = (...x) => console.log(`b10 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
+  await billing.assertUnderCostCap().then(() => log('under the daily cap'), (e) => log('CAP', e.code));
+  for (const [from, text] of LINES.filter((_, i) => i % 4 === 1)) {
+    const to = from === 'th' ? 'ko' : 'th', at = Date.now();
+    await provider.translate({ text, from, to, speaker: { voice: 'male' }, context: [] }).then((r) => log('chat', text, r.text, `${Date.now() - at} ms`), (e) => log('chat', text, `FAILED ${e.code ?? e.message}`));
+  }
+  const two = ['th', 'ko'].map((from) => [from, openInterpreter(google, { from, to: from === 'th' ? 'ko' : 'th', speaker: { voice: 'male' }, log })]);
+  for (const [from, line] of two) for (const voice of ['male', 'female']) try {
+    const text = LINES.find((l) => l[0] === from)[1], pcm = phone(await speech(maxplus, text, maxplus.voices[voice][0]), 1), began = Date.now(); let first = 0, words = 0;
+    const heard = await line.hear(pcm), at = Date.now() - began;
+    const said = await line.say(heard.text, { voice: whoSpeaks(pitch(pcm), 'male'), words() { words ||= Date.now() - began; }, sound() { first ||= Date.now() - began; } });
+    log('call', voice, `heard ${at} ms ${heard.text}`, `words ${words}, voice ${first}, all ${Date.now() - began} ms`, said.text);
+  } catch (e) { log('call', voice, `FAILED ${e.message}`); }
+  for (const [, line] of two) line.close();
+  log('DONE');
 }
