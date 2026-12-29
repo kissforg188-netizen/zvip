@@ -50,6 +50,13 @@ test('Thai heard as Vietnamese is thrown away and the next model is asked', asyn
   await c.close();
 });
 
+test('Korean letters left in a Thai translation are not accepted', async () => {
+  const c = await calling((m) => ({ heard: '잠깐만', translation: m === 'one' ? 'เ디แป๊บนะ' : 'แป๊บนะ' }));
+  await c.say(c.b);
+  assert.equal((await c.a.until(done)).message.translations.th, 'แป๊บนะ');
+  await c.close();
+});
+
 test('when Google fails, MaxPlus takes over; noise says nothing', async () => {
   let quiet = false;
   const c = await calling(() => (quiet ? { heard: '', translation: '' } : { status: 503 }));

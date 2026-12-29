@@ -75,7 +75,7 @@ export function createGoogle({ key, turnModels, api }, { cost, fetchImpl = fetch
           const text = String(r.heard ?? '').trim(), translation = String(r.translation ?? '').trim();
           if (text && !translation) throw new Error('no translation');
           if (!inOwnLetters(text, from)) throw new Error('heard another language');
-          if (text && !inOwnLetters(translation, to)) throw new Error('translated into another language');
+          if (text && (!inOwnLetters(translation, to) || (from !== 'en' && translation.match(LANGUAGES[from].script)))) throw new Error('translated into another language');
           return { text, translation, model, units: Math.max(1, Math.round(seconds)), unit: 'second', cost };
         } catch (error) { log(`google: ${model} failed: ${error.message}`); throw new AppError('provider_error', 502); }
       }), 3000);
