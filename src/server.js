@@ -13,7 +13,7 @@ import { createMock } from './providers/mock.js';
 import { enabledLanguages } from './languages.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
   'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
@@ -85,15 +85,15 @@ export async function startServer(config, { provider } = {}) {
     if (m !== 'GET' && !sameOrigin(req)) throw new AppError('bad_origin', 403);
     let match;
     if (m === 'GET' && (match = /^\/invites\/([\w-]{20,64})$/.exec(path))) return send({ invite: await service.inviteInfo(match[1]) ?? null });
-    if (m === 'POST' && path === '/signup') {
+    if (m === 'POST' && (path === '/signup' || path === '/device')) {
       const ip = req.socket.remoteAddress;
       const n = (tries.get(ip) ?? 0) + 1;
       tries.set(ip, n);
       if (n > 30) throw new AppError('slow_down', 429);
       const body = await readJson(req);
-      const { id, token } = await service.signup(body, body);
+      const token = path === '/device' ? await service.useDeviceCode(body.code) : (await service.signup(body, body)).token;
       res.setHeader('Set-Cookie', `session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000${config.production ? '; Secure' : ''}`);
-      return send({ id });
+      return send({ id: (await service.userByToken(token)).id });
     }
 
     const user = await service.userByToken(cookieToken(req));
@@ -102,6 +102,7 @@ export async function startServer(config, { provider } = {}) {
 
     if (m === 'PATCH' && path === '/me') { await service.updateProfile(user.id, await readJson(req)); return send({}); }
     if (m === 'GET' && path === '/credit') return send({ balance: await billing.balance(user.id), history: await billing.history(user.id) });
+    if (m === 'POST' && path === '/device-code') return send({ code: await service.createDeviceCode(user.id) });
     if (m === 'POST' && path === '/invites') return send({ token: await service.createInvite(user.id) });
     if (m === 'POST' && (match = /^\/invites\/([\w-]{20,64})\/accept$/.exec(path))) return send({ roomId: await service.acceptInvite(user.id, match[1]) });
     if (m === 'GET' && path === '/rooms') return send(await service.listRooms(user.id));

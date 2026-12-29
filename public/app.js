@@ -6,6 +6,13 @@ const state = { view: 'loading', rooms: [], messages: [], roomId: null, call: nu
 let me, info, words = {}, fallback = {}, socket, audio, noticeTimer;
 const inviteToken = /^\/i\/([\w-]+)/.exec(location.pathname)?.[1];
 
+// Chrome offers installing through this event; iPhone has no such event, only the share menu.
+let installer;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; if (state.view === 'contacts') go('contacts'); });
+addEventListener('appinstalled', () => { installer = null; if (state.view === 'contacts') go('contacts'); });
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 // ---- small helpers ----
 const ICONS = {
   phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z',
@@ -105,7 +112,8 @@ function profileForm({ title, submit, onsubmit, needCode, start }) {
       h('div', { class: 'pair' }, ['male', 'female'].map((v) => pick('voice', v, { label: t(v), css: { '--fill': own.color, '--on': own.ink } }))),
       h('p', { class: 'soft' }, t('voice_hint'))),
     needCode && h('label', {}, t('signup_code'), code),
-    h('button', { class: 'solid end', type: 'submit' }, submit));
+    h('div', { class: 'stack end' }, h('button', { class: 'solid', type: 'submit' }, submit),
+      !me && h('button', { type: 'button', class: 'outline', onclick: () => go('device') }, t('have_account'))));
 }
 const screens = {
   loading: () => h('div', { class: 'center' }),
@@ -119,6 +127,18 @@ const screens = {
       onsubmit: async (p) => { await api('/signup', { method: 'POST', body: { ...p, invite: inviteToken } }); await boot(); },
     });
   },
+  device() {
+    const code = h('input', { autocomplete: 'off', autocapitalize: 'characters', required: true });
+    return h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); act(async () => { await api('/device', { method: 'POST', body: { code: code.value } }); await boot(); })(); } },
+      h('h1', {}, t('have_account')), h('p', { class: 'soft' }, t('device_where')), h('label', {}, t('device_code'), code),
+      h('div', { class: 'stack end' }, h('button', { class: 'solid', type: 'submit' }, t('device_open')),
+        h('button', { type: 'button', class: 'outline', onclick: () => go('signup') }, t('back'))));
+  },
+  install: () => h('div', { class: 'page' },
+    h('h1', {}, t('install')),
+    h('ol', { class: 'steps' }, ['ios_1', 'ios_2', 'ios_3'].map((k) => h('li', {}, t(k)))),
+    h('div', { class: 'card' }, h('h2', {}, t('device_code')), h('p', { class: 'code', role: 'status' }, state.deviceCode.replace(/(.{5})/, '$1 ')), h('p', {}, t('device_hint'))),
+    h('button', { class: 'outline end', onclick: () => history.back() }, t('back'))),
   contacts: () => h('div', { class: 'page' },
     h('div', { class: 'person', css: { border: '0', padding: '0' } }, h('h1', { class: 'grow' }, t('contacts')),
       h('button', { class: 'icon', 'aria-label': t('settings'), onclick: act(async () => { state.credit = await api('/credit'); go('settings'); }) }, icon('gear'))),
@@ -129,7 +149,8 @@ const screens = {
           h('span', { class: 'soft clip', css: { display: 'block' } }, r.last ? reading(r.last).main : t('new_friend')))),
         h('button', { class: 'icon', 'aria-label': t('call_name', { name: r.peer.name }), onclick: () => startCall(r.id) }, icon('phone')))))
       : h('p', { class: 'soft' }, t('no_contacts')),
-    h('div', { class: 'card end' }, h('h2', {}, t('invite_title')), h('p', {}, t('invite_hint')), h('button', { onclick: act(sendInvite) }, t('invite')))),
+    !isInstalled() && (installer || isApple) && h('button', { class: 'outline end', onclick: act(addIcon) }, t('install')),
+    h('div', { class: `card ${!isInstalled() && (installer || isApple) ? '' : 'end'}` }, h('h2', {}, t('invite_title')), h('p', {}, t('invite_hint')), h('button', { onclick: act(sendInvite) }, t('invite')))),
   chat() {
     const { peer } = room();
     const input = h('textarea', { rows: 1, maxLength: 1000, placeholder: t('composer'), 'aria-label': t('composer'), value: state.draftText ?? '',
@@ -193,7 +214,10 @@ const screens = {
       h('button', { type: 'button', class: 'icon', 'aria-label': t('back'), onclick: () => history.back() }, icon('back')), h('h1', {}, t('settings'))),
     onsubmit: async (p) => { await api('/me', { method: 'PATCH', body: p }); await loadMe(); history.back(); say(t('saved')); } });
     const { credit } = state;
-    form.append(h('section', { class: 'stack' }, h('h2', {}, t('credit')), h('p', { css: { 'font-size': '24px', 'font-weight': '600' } }, t('credit_left', { n: money(credit.balance) })),
+    const shown = h('p', { class: 'code', role: 'status' });
+    form.append(h('section', { class: 'stack' }, h('h2', {}, t('device_title')), h('p', { class: 'soft' }, t('device_hint')), shown,
+      h('button', { type: 'button', class: 'outline', onclick: act(async () => { shown.textContent = (await newDeviceCode()).replace(/(.{5})/, '$1 '); }) }, t('device_make'))),
+    h('section', { class: 'stack' }, h('h2', {}, t('credit')), h('p', { css: { 'font-size': '24px', 'font-weight': '600' } }, t('credit_left', { n: money(credit.balance) })),
       h('p', { class: 'soft' }, t('price_hint', { call: money(info.prices.callMinute), free: info.prices.freeTextsPerDay })),
       h('ul', {}, credit.history.map((x) => h('li', { class: 'row' }, h('span', {}, t(`l_${x.kind}`, { n: x.count })), h('span', {}, `${x.amount > 0 ? '+' : ''}${money(x.amount)}`))))));
     return form;
@@ -201,12 +225,12 @@ const screens = {
 };
 // The phone's back button leads from a chat or settings to the contact list.
 addEventListener('popstate', () => {
-  if (!['chat', 'settings', 'after'].includes(state.view)) return;
+  if (!['chat', 'settings', 'after', 'install'].includes(state.view)) return;
   state.roomId = null;
   go('contacts'); refreshRooms().catch(console.error);
 });
 function go(view, extra = {}) {
-  if (['chat', 'settings', 'after'].includes(view) && !history.state?.sub) history.pushState({ sub: true }, '');
+  if (['chat', 'settings', 'after', 'install'].includes(view) && !history.state?.sub) history.pushState({ sub: true }, '');
   Object.assign(state, { view }, extra);
   const content = [screens[view]()].flat();
   root.replaceChildren(...(info?.demo ? [h('p', { class: 'demo' }, t('demo'))] : []), ...content);
@@ -268,6 +292,11 @@ async function loadOlder() {
   state.messages = [...older, ...state.messages];
   state.more = older.length === 50;
   drawMessages(false);
+}
+const newDeviceCode = async () => (await api('/device-code', { method: 'POST' })).code;
+async function addIcon() {
+  if (installer) { installer.prompt(); await installer.userChoice; installer = null; return go('contacts'); }
+  go('install', { deviceCode: await newDeviceCode() });
 }
 async function sendInvite() {
   const { token } = await api('/invites', { method: 'POST' });

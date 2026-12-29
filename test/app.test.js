@@ -71,6 +71,25 @@ run('sign-up needs the code or an invite', { env: { SIGNUP_CODE: 'letmein' } }, 
   assert.equal((await person('J', 'ja', { code: 'letmein' })).data.error, 'bad_language');
 });
 
+run('a device code opens the same account elsewhere, once, and the first browser stays signed in', {}, async ({ person, request, db }) => {
+  const a = await person('Nok', 'th');
+  const get = async () => (await a.req('POST', '/api/device-code')).data.code;
+  const use = (code) => request(null, 'POST', '/api/device', { code });
+  const old = await get();
+  const code = await get();
+  assert.equal((await use(old)).data.error, 'bad_device_code');
+  const opened = await use(` ${code.slice(0, 5).toLowerCase()} ${code.slice(5)}`);
+  assert.equal(opened.data.id, a.id);
+  const cookie = opened.res.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request(cookie, 'GET', '/api/me')).data.user.id, a.id);
+  assert.equal((await a.req('GET', '/api/me')).data.user.id, a.id);
+  assert.equal((await use(code)).status, 403);
+  const late = await get();
+  await db.query("UPDATE device_codes SET expires_at=now()-interval '1 second'");
+  assert.equal((await use(late)).status, 403);
+  assert.equal((await request(null, 'POST', '/api/device-code')).status, 401);
+});
+
 run('strangers cannot read, write, call, answer or delete', {}, async ({ pair, person, request }) => {
   const { a, b, roomId } = await pair();
   const x = await person('Eve', 'th');

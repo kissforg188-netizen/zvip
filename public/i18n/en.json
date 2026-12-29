@@ -81,5 +81,17 @@
  "e_name_required": "Enter a name first",
  "e_invite_invalid": "This invite no longer works. Ask for a new one.",
  "e_invite_own": "This is your own link. Send it to a friend.",
- "e_other": "Something went wrong. Try again."
+ "e_other": "Something went wrong. Try again.",
+ "install": "Add an icon to your screen",
+ "ios_1": "Tap the browser's Share button (a square with an arrow pointing up)",
+ "ios_2": "Choose “Add to Home Screen”",
+ "ios_3": "Open it from the icon, tap “I already have an account” and enter the code below",
+ "have_account": "I already have an account",
+ "device_where": "Get a code from Settings in the browser where you signed up",
+ "device_code": "Account code",
+ "device_open": "Open my account",
+ "device_title": "Use this account elsewhere",
+ "device_make": "Get a code",
+ "device_hint": "Works once, within 10 minutes. Do not share it.",
+ "e_bad_device_code": "That code is wrong or has expired. Get a new one."
 }

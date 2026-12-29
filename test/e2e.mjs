@@ -105,6 +105,20 @@ try {
   await thai.getByRole('button', { name: 'ตั้งค่า' }).click();
   await thai.getByText('เหลือ 8.5 บาท').waitFor();
   await thai.shot('10-settings');
+  await thai.goBack();
+
+  // iPhone: the home screen icon has its own storage, so the account moves there with a code
+  await korean.goBack();
+  await korean.getByRole('button', { name: '홈 화면에 아이콘 추가' }).click();
+  const code = await korean.locator('.code').textContent();
+  await korean.shot('11-install');
+  const icon = await phone('icon', 'ko-KR', 'iPhone SE');
+  await icon.goto(app.origin);
+  await icon.getByRole('button', { name: '이미 계정이 있어요' }).click();
+  await icon.getByLabel('계정 코드').fill(code);
+  await icon.shot('12-device');
+  await icon.getByRole('button', { name: '계정 열기' }).click();
+  await icon.getByText('นก').first().waitFor();
   assert.deepEqual(problems, []);
   console.log(`ok: two phones chatted and called; pictures in ${shots}`);
 } finally {

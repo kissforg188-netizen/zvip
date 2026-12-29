@@ -51,3 +51,5 @@ input,textarea{width:100%;min-height:52px;border:2px solid var(--edge);border-ra
 .row{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}
 .demo{background:#FFF1CC;color:#5B4300;text-align:center;font-size:13px;padding:6px 12px}
 @media (prefers-reduced-motion:reduce){.wave i{animation:none}}
+.steps{margin:0;padding-left:24px;display:flex;flex-direction:column;gap:12px}
+.code{font-size:28px;font-weight:600;letter-spacing:.08em;user-select:all}.code:empty{display:none}

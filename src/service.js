@@ -5,6 +5,7 @@ import { detectLanguage } from './languages.js';
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
 const INVITE_DAYS = 7;
+const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
 export function createService({ db, billing, provider, config, push }) {
@@ -40,7 +41,23 @@ export function createService({ db, billing, provider, config, push }) {
     if (config.price.starterCredit) await billing.credit(id, config.price.starterCredit, 'starter', `starter:${id}`);
     return { id, token };
   }
-  const userByToken = (token) => token ? one('SELECT id,name,lang,voice FROM users WHERE token_hash=$1', [hash(token)]) : undefined;
+  const userByToken = (token) => token ? one(
+    'SELECT id,name,lang,voice FROM users WHERE token_hash=$1 OR id=(SELECT user_id FROM sessions WHERE token_hash=$1)', [hash(token)]) : undefined;
+  // A short code opens the same account in another browser. An iPhone home screen icon counts as one.
+  async function createDeviceCode(userId) {
+    const code = Array.from(randomBytes(10), (b) => CODE_LETTERS[b % 32]).join('');
+    await db.query('DELETE FROM device_codes WHERE user_id=$1 OR expires_at<now()', [userId]);
+    await db.query("INSERT INTO device_codes(code_hash,user_id,expires_at) VALUES($1,$2,now()+interval '10 minutes')", [hash(code), userId]);
+    return code;
+  }
+  async function useDeviceCode(input) {
+    const code = String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const used = await one('DELETE FROM device_codes WHERE code_hash=$1 AND expires_at>now() RETURNING user_id', [hash(code)]);
+    if (!used) throw new AppError('bad_device_code', 403);
+    const token = secret();
+    await db.query('INSERT INTO sessions(token_hash,user_id) VALUES($1,$2)', [hash(token), used.user_id]);
+    return token;
+  }
   async function updateProfile(userId, profile) {
     const p = cleanProfile(profile);
     await db.query('UPDATE users SET name=$2,lang=$3,voice=$4 WHERE id=$1', [userId, p.name, p.lang, p.voice]);
@@ -323,7 +340,7 @@ export function createService({ db, billing, provider, config, push }) {
   }
 
   return {
-    signup, userByToken, updateProfile, createInvite, inviteInfo, acceptInvite,
+    signup, userByToken, createDeviceCode, useDeviceCode, updateProfile, createInvite, inviteInfo, acceptInvite,
     listRooms, listMessages, sendText, retryText,
     startCall, answerCall, hangUp, utterance, getAudio, deleteCallMessages, onOffline, onOnline,
     idle: async () => { while (running.size) await Promise.all(running); },
