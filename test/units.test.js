@@ -83,6 +83,18 @@ test('no more than the allowed number of jobs run at once', async () => {
   assert.equal(most, 3);
 });
 
+test('making voices never holds up hearing', async () => {
+  const pass = createGate(3), order = [], open = [];
+  const job = (name) => () => { order.push(name); return new Promise((r) => open.push(r)); };
+  for (const n of ['v1', 'v2', 'v3']) pass(job(n), true);
+  pass(job('h1')); pass(job('h2'));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(order, ['v1', 'v2', 'h1']);
+  open[0]();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(order, ['v1', 'v2', 'h1', 'h2']);
+});
+
 test('speech is cut into sentences at pauses, and noise alone sends nothing', () => {
   const sent = [];
   const d = new SentenceDetector(48000, (w) => sent.push(Buffer.from(w)));

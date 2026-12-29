@@ -50,14 +50,14 @@ export function createMaxPlus(config, fetchImpl = fetch) {
     return res;
   }
 
-  const speechJob = (init) => twice(() => speechGate(() => runSpeechJob(init)));
-  async function runSpeechJob(init) {
+  const speechJob = (init, kind) => twice(() => speechGate(() => runSpeechJob(init, kind), kind === 'voice'));
+  async function runSpeechJob(init, kind) {
     await speechSlot();
     const res = await call('/v1/speech/generations', { apiKey: speechKey, timeout: 30_000, method: 'POST', ...init });
     // A slow job is kept alive with leading spaces, which JSON.parse ignores.
     const task = JSON.parse(await res.text());
     if (task.status !== 'completed') {
-      console.error('maxplus: speech job', task.status, JSON.stringify(task.error ?? '').slice(0, 300));
+      console.error(`maxplus: ${kind} job`, task.status, JSON.stringify(task.error ?? '').slice(0, 300));
       throw failed('provider_error');
     }
     return task;
@@ -113,7 +113,7 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       form.set('model', sttModel);
       form.set('language', lang);
       form.set('file', new Blob([audio], { type: mime }), mime === 'audio/mpeg' ? 'speech.mp3' : 'speech.wav');
-      const task = await speechJob({ body: form });
+      const task = await speechJob({ body: form }, 'hearing');
       const billed = Math.max(seconds, cost.sttMinSeconds);
       return { text: (task.text ?? '').trim(), model: sttModel, units: billed, unit: 'second', cost: Math.ceil(billed / 60 * cost.sttPerMinute) };
     },
@@ -122,7 +122,7 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       const task = await speechJob({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channel_slug: 'speak', model: ttsModel, input: text, voice: voices[voice].includes(voiceName) ? voiceName : voices[voice][0], response_format: 'mp3' }),
-      });
+      }, 'voice');
       const res = await call(`/v1/speech/generations/${encodeURIComponent(task.id)}/content`, { apiKey: speechKey, timeout: 15_000 });
       const chars = [...text].length;
       return {

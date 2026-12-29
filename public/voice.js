@@ -120,14 +120,16 @@ export class CallAudio {
   // when it is known to have the speaker's gender, false never.
   // `fetchUrl` asks the server for a voice: the choice for phones without this language.
   say({ text, lang, phone, male, fetchUrl }) {
-    const found = phone ? findVoice(lang, male) : null;
-    const voice = found && (phone === 'any' || fits(found, male)) ? found : null;
+    const found = phone ? findVoice(lang, male) : null, spare = () => findVoice(lang, male);
+    // Two sentences behind already: the phone's voice starts at once and catches up.
+    const voice = found && (phone === 'any' || fits(found, male)) ? found : this.behind >= 2 ? spare() : null;
     const load = () => fetchUrl().then((url) => fetch(url)).then((res) => { if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
     const early = voice ? null : load(); // made while the sentence before is still playing
     early?.catch(() => {});
+    this.behind = (this.behind ?? 0) + 1;
     this.onWaiting(1, text);
     let waiting = true;
-    const ready = () => { if (waiting) { waiting = false; this.onWaiting(-1); } };
+    const ready = () => { if (waiting) { waiting = false; this.behind--; this.onWaiting(-1); } };
     this.queue = this.queue.then(async () => {
       for (let i = 0; i < 80 && this.detector?.talking && !this.closed; i++) await new Promise((r) => setTimeout(r, 100)); // let me finish my sentence first
       if (this.closed) return;
@@ -138,7 +140,13 @@ export class CallAudio {
         this.playing = false; this.onPlaying(null);
         if (this.closed) return;
       }
-      const data = await (early ?? load());
+      let data;
+      try { data = await (early ?? load()); } catch (error) { // no voice came from the server: better the phone's than silence
+        if (this.closed || voice || !spare()) throw error;
+        start();
+        await this.speak(text, lang, spare());
+        return this.onSound('phone voice, the server had none');
+      }
       if (this.closed) return;
       // iPhones pause the sound system when the microphone opens or another app rings; wake it before playing.
       if (this.context.state !== 'running') await Promise.race([this.context.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);

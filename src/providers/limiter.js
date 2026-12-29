@@ -16,12 +16,20 @@ export function createLimiter(perMinute, { maxWaitMs = 8000, now = Date.now } = 
   };
 }
 
-// At most `size` jobs at once; the rest wait in line.
+// At most `size` jobs at once; the rest wait in line. Jobs marked `later` let the others go first and always leave
+// one place free, so that making a voice never holds up hearing the next sentence.
 export function createGate(size) {
-  const waiting = [];
-  let busy = 0;
-  return async function pass(job) {
-    if (busy >= size) await new Promise((r) => waiting.push(r)); else busy++;
-    try { return await job(); } finally { const next = waiting.shift(); if (next) next(); else busy--; }
+  const first = [], after = [];
+  let busy = 0, slow = 0;
+  const next = () => {
+    while (busy < size) {
+      if (first.length) { busy++; first.shift()(); }
+      else if (after.length && slow < Math.max(1, size - 1)) { busy++; slow++; after.shift()(); }
+      else return;
+    }
+  };
+  return async function pass(job, later = false) {
+    await new Promise((r) => { (later ? after : first).push(r); next(); });
+    try { return await job(); } finally { busy--; if (later) slow--; next(); }
   };
 }
