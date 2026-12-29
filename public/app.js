@@ -316,6 +316,7 @@ function drawCall() {
   let label = t('st_idle'), text = t('st_idle_text'), who = null, moving = false;
   if (state.playing) { label = t('st_play', { name: peer.name }); text = state.playing; who = peer; moving = true; }
   else if (state.talking) { label = t('st_talk'); text = '…'; who = me; moving = true; }
+  else if (state.waiting?.length) { label = t('st_voice', { name: peer.name }); text = state.waiting[0]; }
   else if (state.stages[peer.id] === 'translating' || state.stages[me.id] === 'translating') { label = t('st_translate'); text = '…'; }
   else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = '…'; who = peer; moving = true; }
   else if (audio?.muted) { label = t('st_muted'); text = ''; }
@@ -387,9 +388,10 @@ function openCamera(call) {
   state.peerTalking = false;
   camera = new Camera({
     polite: call.callerId !== me.id, iceServers: info.iceServers, send: signal,
-    onChange: () => { drawVideo(); drawCall(); }, onFailed: () => say(t('cam_failed')),
+    onChange: () => { drawVideo(); drawCall(); }, onFailed: (seen) => { signal({ sound: 'no live voice' }); if (seen) say(t('cam_failed')); },
+    onVoice: (stream) => { audio?.hear(stream); signal({ sound: 'live voice connected' }); },
   });
-  signal({ joined: true });
+  if (audio?.live) camera.speakWith(audio.live);
 }
 async function toggleCamera() {
   if (!camera) return;
@@ -399,37 +401,42 @@ async function toggleCamera() {
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
-  Object.assign(state, { talking: false, playing: null, stages: {} });
+  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {} });
   audio = new CallAudio({
     onSentence: (wav) => { if (state.call?.status === 'active') api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
     onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
-    onPlaying: (text) => { state.playing = text; drawCall(); },
+    onPlaying: (text) => { state.playing = text; if (camera) camera.ear.volume = text ? 0.25 : 1; drawCall(); },
+    onWaiting: (n, text) => { if (n > 0) state.waiting.push(text); else state.waiting.shift(); drawCall(); },
+    onSound: (sound) => signal({ sound }),
   });
 }
 // Keep the screen on during a call: a sleeping phone stops its microphone.
 let wake;
 const keepAwake = async () => { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* battery saver may refuse */ } };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && audio) keepAwake(); });
-let ringer;
+let ringer, bell;
+// A page may only make sound once it has been tapped, so the bell is made ready at the first tap.
+addEventListener('pointerdown', () => { bell ??= new AudioContext(); if (bell.state !== 'running') bell.resume().catch(() => {}); }, true);
 const vibrate = (pattern) => { if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(pattern); };
-function ring(on) {
+// `waiting`: the soft tone the caller hears until the other side answers.
+function ring(on, waiting = false) {
   clearInterval(ringer); ringer = null;
   vibrate(0);
   if (!on) return;
-  const context = new AudioContext(); // silent until the page has been tapped once
+  const context = bell ??= new AudioContext();
   let n = 0;
   const once = () => {
-    if (n++ > 25) return ring(false);
-    vibrate([400, 200, 400]);
+    if (n++ > 30) return ring(false);
+    if (!waiting) vibrate([400, 200, 400]);
     const tone = context.createOscillator(), gain = context.createGain();
-    gain.gain.value = 0.15; tone.frequency.value = 520;
+    gain.gain.value = waiting ? 0.06 : 0.2; tone.frequency.value = waiting ? 425 : 520;
     tone.connect(gain).connect(context.destination);
-    tone.start(); tone.stop(context.currentTime + 0.6);
+    tone.start(); tone.stop(context.currentTime + (waiting ? 1 : 0.6));
   };
   once();
-  ringer = setInterval(once, 2000);
+  ringer = setInterval(once, waiting ? 4000 : 2000);
 }
-const listen = () => audio.listen().catch((error) => { console.error(error); say(t('mic_blocked')); });
+const listen = () => audio.listen().then(() => { if (audio?.live) camera?.speakWith(audio.live); }).catch((error) => { console.error(error); say(t('mic_blocked')); });
 async function startCall(roomId) {
   if (state.call) return;
   openAudio(); // inside the tap, before anything is awaited
@@ -458,7 +465,7 @@ async function onCall(call) {
     if (!fresh && was === 'active' && call.status === 'ringing') return;
     state.call = call;
     if (fresh) state.lines = [];
-    if (call.status === 'ringing') { if (fresh) { go(call.callerId === me.id ? 'ringing' : 'incoming'); if (call.callerId !== me.id) ring(true); } } else if (fresh || was !== 'active') go(audio ? 'call' : 'rejoin');
+    if (call.status === 'ringing') { if (fresh) { go(call.callerId === me.id ? 'ringing' : 'incoming'); ring(true, call.callerId === me.id); } } else if (fresh || was !== 'active') go(audio ? 'call' : 'rejoin');
     if (call.status === 'active' && audio && (fresh || was !== 'active' || !camera)) openCamera(call);
     return;
   }

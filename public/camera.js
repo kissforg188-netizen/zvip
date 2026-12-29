@@ -1,9 +1,11 @@
-// Video between the two phones of a call. It goes straight from phone to phone; the server only passes the first messages on.
+// Video and the speaker's real voice between the two phones of a call. They go straight from phone to phone; the server only passes the first messages on.
 export class Camera {
   // polite: gives way when both phones make an offer at the same moment. Exactly one side is polite.
-  constructor({ polite, iceServers, send, onChange, onFailed }) {
-    Object.assign(this, { polite, iceServers, send, onChange, onFailed, on: false, peerOn: false, facing: 'user', closed: false, work: Promise.resolve() });
+  constructor({ polite, iceServers, send, onChange, onFailed, onVoice }) {
+    Object.assign(this, { polite, iceServers, send, onChange, onFailed, onVoice, started: false, on: false, peerOn: false, facing: 'user', closed: false, tries: 0, work: Promise.resolve() });
     this.mine = this.view(); this.theirs = this.view();
+    this.ear = new Audio(); this.ear.autoplay = true;
+    send({ joined: true });
   }
   view() {
     const v = document.createElement('video');
@@ -21,9 +23,57 @@ export class Camera {
         this.send({ description: pc.localDescription });
       } catch (error) { if (pc === this.pc) console.error('camera offer', error); } finally { this.offering = false; }
     };
-    pc.ontrack = ({ track }) => { this.theirs.srcObject = new MediaStream([track]); this.play(); this.onChange(); };
-    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.onFailed(); };
+    pc.ontrack = () => this.collect();
+    pc.onsignalingstatechange = () => this.collect();
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') this.again(); if (pc.connectionState === 'connected') this.tries = 0; };
     return pc;
+  }
+  // Takes what the other phone sends. Asked for after every step, because Chrome does not always announce
+  // a sound track when both phones add theirs at the same moment.
+  collect() {
+    if (this.closed || !this.pc) return;
+    for (const { receiver: { track }, currentDirection } of this.pc.getTransceivers()) {
+      if (!/recv/.test(currentDirection)) continue;
+      const voice = track.kind === 'audio', player = voice ? this.ear : this.theirs;
+      if (player.srcObject?.getTracks()[0] === track) continue;
+      player.srcObject = new MediaStream([track]);
+      this.play(); this.onChange();
+      if (voice) this.onVoice(player.srcObject);
+    }
+  }
+  // Nothing is offered before both phones are in the call: an offer to a page that is gone would be lost.
+  // Only one phone makes the first offer. When both did, the way between them was sometimes never found.
+  begin() {
+    if (this.started) return;
+    this.started = true;
+    if (this.on) this.send({ camera: true });
+    if (!this.polite) this.addMine();
+    clearTimeout(this.watch);
+    this.watch = setTimeout(() => { if (this.pc?.connectionState !== 'connected') this.again(); }, 12000);
+  }
+  addMine() {
+    if (this.added) return;
+    this.added = true;
+    const pc = this.connect();
+    if (this.voice) pc.addTrack(this.voice); else pc.addTransceiver('audio');
+    if (this.on) this.sender = pc.addTrack(this.track);
+  }
+  reset() {
+    clearTimeout(this.watch);
+    this.pc?.close(); this.pc = null; this.sender = null; this.peerOn = false; this.started = this.added = this.offering = false;
+    this.theirs.srcObject = this.ear.srcObject = null;
+  }
+  // The two phones could not reach each other: both start over, twice at most.
+  again() {
+    if (this.closed) return;
+    if (this.tries++ >= 2) return this.onFailed(this.on || this.peerOn);
+    this.reset(); this.send({ joined: true });
+  }
+  // The microphone's own track. It is only open while its owner is speaking.
+  speakWith(track) {
+    if (this.voice === track) return;
+    this.voice = track;
+    if (this.added) this.connect().addTrack(track);
   }
   async capture() {
     return (await navigator.mediaDevices.getUserMedia({ video: { facingMode: this.facing, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } })).getVideoTracks()[0];
@@ -33,8 +83,8 @@ export class Camera {
     if (this.closed || this.on) return track.stop();
     this.track = track; this.on = true;
     this.mine.srcObject = new MediaStream([track]);
-    this.sender = this.connect().addTrack(track);
-    this.send({ camera: true });
+    if (this.added) this.sender = this.connect().addTrack(track);
+    if (this.started) this.send({ camera: true });
     this.play(); this.onChange();
   }
   stop() {
@@ -56,16 +106,17 @@ export class Camera {
     await this.sender?.replaceTrack(track);
     this.play(); this.onChange();
   }
-  play() { for (const v of [this.mine, this.theirs]) if (v.srcObject) v.play().catch(() => {}); }
+  play() { for (const v of [this.mine, this.theirs, this.ear]) if (v.srcObject) v.play().catch(() => {}); }
   // Messages are handled one at a time, in the order they came.
   receive(data) {
     this.work = this.work.then(() => this.closed ? null : this.handle(data)).catch((error) => console.error('camera', error));
   }
-  async handle({ description, candidate, camera, joined }) {
+  async handle({ description, candidate, camera, joined, ready }) {
     if (joined) { // the other phone opened the call again, so the old connection is gone
-      this.pc?.close(); this.pc = null; this.sender = null; this.peerOn = false; this.theirs.srcObject = null;
-      if (this.on) { this.sender = this.connect().addTrack(this.track); this.send({ camera: true }); }
+      this.reset();
+      this.send({ ready: true });
     }
+    if (joined || ready) this.begin();
     if (camera !== undefined) this.peerOn = !!camera;
     if (description) {
       const pc = this.connect();
@@ -73,16 +124,17 @@ export class Camera {
       this.ignoring = clash && !this.polite;
       if (this.ignoring) return;
       await pc.setRemoteDescription(description);
+      this.addMine();
       if (description.type === 'offer') { await pc.setLocalDescription(); this.send({ description: pc.localDescription }); }
     }
     if (candidate) {
-      try { await this.connect().addIceCandidate(candidate); } catch (error) { if (!this.ignoring) throw error; }
+      try { await this.connect().addIceCandidate(candidate); } catch (error) { if (!this.ignoring && this.pc.remoteDescription) throw error; }
     }
     this.onChange();
   }
   close() {
-    this.closed = true;
+    this.closed = true; clearTimeout(this.watch);
     this.track?.stop(); this.pc?.close();
-    this.mine.srcObject = this.theirs.srcObject = null;
+    this.mine.srcObject = this.theirs.srcObject = this.ear.srcObject = null;
   }
 }

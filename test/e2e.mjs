@@ -29,6 +29,9 @@ const problems = [];
 async function phone(name, locale, device, agent = '') {
   const context = await browser.newContext({ ...devices[device], userAgent: devices[device].userAgent + agent, locale, permissions: ['microphone', 'camera'] });
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.RTCPeerConnection = class extends RTCPeerConnection { constructor(c) { super(c); window.link = this; } };
+  });
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|status of 409/.test(m.text() + m.location().url)) problems.push(`${name}: ${m.text()}`); });
   page.shot = async (file) => {
@@ -84,6 +87,9 @@ try {
   await korean.shot('6-incoming');
   await korean.getByRole('button', { name: '받기' }).click();
   await thai.getByText('พร้อมคุย').or(thai.locator('#status')).first().waitFor();
+  // each phone hears the other's real voice before any translation
+  for (const page of [thai, korean]) await page.waitForFunction(async () => window.link && [...(await window.link.getStats()).values()].some((x) => x.type === 'inbound-rtp' && x.kind === 'audio' && x.totalAudioEnergy > 0.01), null, { timeout: 20000 });
+
   await thai.waitForFunction(() => document.querySelectorAll('#lines p').length >= 2, null, { timeout: 30000 });
   await korean.waitForFunction(() => /님의 말을 듣는 중/.test(document.querySelector('#status')?.textContent), null, { timeout: 30000 });
   await korean.shot('7-call-korean');

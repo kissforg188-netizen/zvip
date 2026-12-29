@@ -71,8 +71,10 @@ export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoi
 export const fits = (voice, male) => (male ? !FEMALE.test(voice.name) && MALE.test(voice.name) : FEMALE.test(voice.name));
 
 export class CallAudio {
-  constructor({ onSentence, onTalking, onPlaying }) {
-    Object.assign(this, { onSentence, onTalking, onPlaying, muted: false, playing: false, queue: Promise.resolve(), closed: false });
+  constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {} }) {
+    Object.assign(this, { onSentence, onPlaying, onWaiting, onSound, peerUntil: 0, muted: false, playing: false, queue: Promise.resolve(), closed: false });
+    // The real voice is only sent while its owner speaks, so two phones never echo each other.
+    this.onTalking = (on) => { if (this.live) this.live.enabled = on; onTalking(on); };
     // Phones only allow sound that a tap started: this constructor must run inside a tap.
     this.context = new AudioContext();
     this.context.resume();
@@ -82,13 +84,32 @@ export class CallAudio {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (this.closed) return stream.getTracks().forEach((t) => t.stop());
     this.stream = stream;
+    this.live = stream.getAudioTracks()[0].clone(); this.live.enabled = false;
     await this.context.audioWorklet.addModule('/recorder-worklet.js');
     if (this.closed) return;
     const tap = new AudioWorkletNode(this.context, 'tap', { numberOfOutputs: 0 });
     this.detector = new SentenceDetector(this.context.sampleRate, this.onSentence, this.onTalking);
     // While translated speech plays the microphone is ignored, so the phone never translates itself.
-    tap.port.onmessage = ({ data }) => { if (!this.muted && !this.playing && !this.closed) this.detector.push(data); };
+    tap.port.onmessage = ({ data }) => { 
+      if (this.muted || this.playing || this.closed) return;
+      // Nor does it while the other person's real voice comes out of the speaker.
+      if (!this.detector.talking && this.hearsPeer()) this.detector.reset(); else this.detector.push(data);
+    };
     this.context.createMediaStreamSource(stream).connect(tap);
+  }
+  // The other person's real voice, played by the page itself. Here it is only measured.
+  hear(stream) {
+    this.peer?.disconnect();
+    this.peer = this.context.createMediaStreamSource(stream);
+    this.meter = this.context.createAnalyser(); this.meter.fftSize = 1024;
+    this.peer.connect(this.meter);
+    this.level = new Float32Array(this.meter.fftSize);
+  }
+  hearsPeer() {
+    if (!this.meter) return false;
+    this.meter.getFloatTimeDomainData(this.level);
+    if (Math.sqrt(this.level.reduce((sum, s) => sum + s * s, 0) / this.level.length) > 0.006) this.peerUntil = performance.now() + 350;
+    return performance.now() < this.peerUntil;
   }
   mute(on) {
     if (on && this.detector?.talking) this.detector.finish();
@@ -104,33 +125,55 @@ export class CallAudio {
     const load = () => fetchUrl().then((url) => fetch(url)).then((res) => { if (!res.ok) throw new Error(`audio ${res.status}`); return res.arrayBuffer(); });
     const early = voice ? null : load(); // made while the sentence before is still playing
     early?.catch(() => {});
+    this.onWaiting(1, text);
+    let waiting = true;
+    const ready = () => { if (waiting) { waiting = false; this.onWaiting(-1); } };
     this.queue = this.queue.then(async () => {
       for (let i = 0; i < 80 && this.detector?.talking && !this.closed; i++) await new Promise((r) => setTimeout(r, 100)); // let me finish my sentence first
       if (this.closed) return;
-      const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onPlaying(text); };
+      const start = () => { if (this.detector?.talking) this.detector.finish(); this.playing = true; ready(); this.onPlaying(text); };
       if (voice) {
         start();
-        if (await this.speak(text, lang, voice)) return;
+        if (await this.speak(text, lang, voice)) return this.onSound('phone voice');
         this.playing = false; this.onPlaying(null);
         if (this.closed) return;
       }
-      const sound = await this.context.decodeAudioData(await (early ?? load()));
+      const data = await (early ?? load());
       if (this.closed) return;
-      start();
-      await new Promise((resolve) => {
-        const source = this.context.createBufferSource();
-        source.buffer = sound;
-        source.connect(this.context.destination);
-        source.onended = resolve;
-        this.stopPlaying = resolve;
-        source.start();
-      });
+      // iPhones pause the sound system when the microphone opens or another app rings; wake it before playing.
+      if (this.context.state !== 'running') await Promise.race([this.context.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
+      if (this.closed) return;
+      if (this.context.state === 'running') await this.playBuffer(await this.context.decodeAudioData(data), start);
+      else await this.playFile(data, start);
     }).then(() => this.playing && new Promise((r) => setTimeout(r, 200))) // let the room go quiet
-      .catch((error) => console.error('playback', error)).finally(() => {
+      .catch((error) => { if (!this.closed) { console.error('playback', error); this.onSound(`failed: ${error.name} ${error.message}`); } }).finally(() => {
+        ready();
         this.playing = false;
         this.detector?.reset();
         this.onPlaying(null);
       });
+  }
+  playBuffer(sound, start) {
+    return new Promise((resolve) => {
+      const source = this.context.createBufferSource();
+      source.buffer = sound;
+      source.connect(this.context.destination);
+      const late = setTimeout(() => { this.onSound('stuck'); resolve(); }, sound.duration * 1000 + 3000); // never wait forever for a paused phone
+      this.stopPlaying = () => { clearTimeout(late); resolve(); };
+      source.onended = () => { this.onSound('voice'); this.stopPlaying(); };
+      start();
+      source.start();
+    });
+  }
+  async playFile(data, start) {
+    const url = URL.createObjectURL(new Blob([data]));
+    const player = new Audio(url);
+    try {
+      await player.play();
+      start();
+      await new Promise((resolve) => { this.stopPlaying = () => { player.pause(); resolve(); }; player.onended = player.onerror = resolve; });
+      this.onSound('voice as file');
+    } finally { URL.revokeObjectURL(url); }
   }
   // True once said. False when the phone never started, so the server's voice can take over.
   speak(text, lang, voice) {
@@ -153,6 +196,7 @@ export class CallAudio {
     this.stopPlaying?.();
     if (canSpeak) speechSynthesis.cancel();
     this.stream?.getTracks().forEach((t) => t.stop());
+    this.live?.stop();
     this.context.close();
   }
 }

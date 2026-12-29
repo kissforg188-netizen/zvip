@@ -119,5 +119,6 @@
   "voice_own": "My own voice",
   "voice_vip": "VIP, coming soon",
   "voice_pick_hint": "Press play to listen first. The first time takes a moment. A voice you pick arrives about 7 to 9 seconds later than automatic.",
-  "voice_no_sample": "Could not play the sample. Try again"
+  "voice_no_sample": "Could not play the sample. Try again",
+  "st_voice": "{name}'s translated voice is coming"
 }

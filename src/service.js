@@ -248,6 +248,7 @@ export function createService({ db, billing, provider, config, push }) {
     const c = await one('SELECT * FROM calls WHERE id=$1', [callId]);
     if (!c) throw new AppError('not_found', 404);
     await roomFor(userId, c.room_id);
+    if (c.status === 'active') console.log(`call: hung up after ${Math.round((Date.now() - new Date(c.answered_at)) / 1000)} s`);
     await endCall(callId, c.status === 'ringing' ? (c.caller_id === userId ? 'cancelled' : 'declined') : 'hangup');
   }
 
@@ -256,6 +257,7 @@ export function createService({ db, billing, provider, config, push }) {
     const c = live.has(callId) && await one("SELECT room_id FROM calls WHERE id=$1 AND status='active'", [callId]);
     if (!c) throw new AppError('call_over', 409);
     const people = await roomFor(userId, c.room_id);
+    if (typeof data?.sound === 'string') return console.log(`call: ${people.find((p) => p.id === userId).lang} phone: ${data.sound.slice(0, 120)}`); // helps find out why someone hears nothing
     broadcast(people.filter((p) => p.id !== userId), { type: 'signal', callId, data });
   }
 
@@ -323,7 +325,9 @@ export function createService({ db, billing, provider, config, push }) {
         await billing.assertUnderCostCap();
         const c = await one('SELECT caller_id FROM calls WHERE id=$1', [callId]);
         const { voice, voiceName } = people.find((p) => p.id === m.senderId);
+        const began = Date.now();
         const voiced = await provider.speak({ text, voice, voiceName, lang });
+        console.log(`call: ${lang} voice made in ${Date.now() - began} ms`);
         await billing.recordUsage({ ...voiced, userId: c.caller_id, callId, provider: provider.name, kind: 'tts', from: m.lang, to: lang });
         const id = randomUUID();
         audio.set(id, { roomId: m.roomId, data: voiced.audio, mime: voiced.mime });
