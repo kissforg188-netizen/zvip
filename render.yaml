@@ -21,8 +21,9 @@ services:
         fromDatabase:
           name: zvip-db
           property: connectionString
+      # ตั้งเองตอนติดตั้ง ใช้สมัครคนแรก ห้ามเว้นว่าง
       - key: SIGNUP_CODE
-        generateValue: true
+        sync: false
       - key: ADMIN_TOKEN
         generateValue: true
       # ใส่เองในหน้า Render เว้นว่างไว้ได้ แอปจะเป็นโหมดทดลอง
