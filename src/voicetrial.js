@@ -37,14 +37,14 @@ export function pitch({ rate, samples }) {
 }
 
 export async function voiceTrial({ speechKey, baseUrl, voices, sttModel }, db) {
-  const setup = 'voicetrial-1';
+  const setup = 'voicetrial-2';
   if ((await db.query('SELECT 1 FROM checks WHERE setup=$1', [setup])).length) return;
   await db.query('INSERT INTO checks (setup) VALUES ($1) ON CONFLICT DO NOTHING', [setup]);
   const headers = { Authorization: `Bearer ${speechKey}` };
   const job = async (fields) => {
     const form = new FormData();
     for (const [name, value] of Object.entries({ channel_slug: 'speak', ...fields })) {
-      value instanceof Blob ? form.set(name, value, 'reference.wav') : form.set(name, value);
+      value instanceof Blob ? form.set(name, value, value.type === 'audio/mpeg' ? 'speech.mp3' : 'speech.wav') : form.set(name, value);
     }
     const began = Date.now();
     const res = await fetch(`${baseUrl}/v1/speech/generations`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(120_000) });
@@ -68,10 +68,10 @@ export async function voiceTrial({ speechKey, baseUrl, voices, sttModel }, db) {
       const reference = await audio(made.task);
       console.log(`voicetrial: reference ${gender} | ${about(reference)}`);
       for (const lang of ['ko', 'th']) {
-        const out = await job({ model: 'seed-audio-1.5', input: say[lang], scenario: 'omni-dubbing', response_format: 'wav', reference_audio: new Blob([reference], { type: 'audio/wav' }) });
+        const out = await job({ model: 'seed-audio-1.5', input: say[lang], scenario: 'omni-dubbing', reference_audio: new Blob([reference], { type: 'audio/wav' }) });
         const bytes = await audio(out.task);
         console.log(`voicetrial: seed ${gender} ${lang} | ${out.ms} ms | ${about(bytes)}`);
-        const heard = await job({ model: sttModel, language: lang, file: new Blob([bytes], { type: 'audio/wav' }) }).catch((e) => ({ task: { text: `FAILED ${e.message}` } }));
+        const heard = await job({ model: sttModel, language: lang, file: new Blob([bytes], { type: bytes.toString('latin1', 0, 4) === 'RIFF' ? 'audio/wav' : 'audio/mpeg' }) }).catch((e) => ({ task: { text: `FAILED ${e.message}` } }));
         console.log(`voicetrial: asked "${say[lang]}" heard "${heard.task.text}"`);
       }
     } catch (error) {
