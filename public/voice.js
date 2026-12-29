@@ -95,11 +95,13 @@ export class CallAudio {
     const pcm = new Int16Array(data), sound = this.context.createBuffer(1, pcm.length, 24000), out = sound.getChannelData(0);
     let sum = 0;
     for (let i = 0; i < pcm.length; i++) { out[i] = pcm[i] / 32768; sum += out[i] * out[i]; }
-    const source = this.context.createBufferSource(), now = this.context.currentTime;
+    const now = this.context.currentTime, silent = Math.sqrt(sum / pcm.length) < 0.004;
+    if (silent && this.until > now + 0.3) return; // Google sends its silences too: leaving them out catches up after a slow moment
+    const source = this.context.createBufferSource();
     source.buffer = sound; source.connect(this.context.destination);
     this.until = Math.max(now + 0.1, this.until ?? 0);
     source.start(this.until); this.until += sound.duration;
-    if (Math.sqrt(sum / pcm.length) < 0.004) return; // silence between words
+    if (silent) return;
     if (!this.playing) { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onSound('live translation'); }
     this.onPlaying(text());
     clearTimeout(this.quiet);

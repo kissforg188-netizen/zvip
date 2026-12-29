@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 const PAUSE_MS = 1500; // this long without new words ends a line on the screen
 
+// Google puts a space after every Thai word; Thai is written without them.
+const tidy = (text) => text.replace(/([\u0E00-\u0E7F]) (?=[\u0E00-\u0E7F])/g, '$1').trim();
+
 // The live translation of one call: a line per speaker. Sound comes in while they talk and goes out to the other phone.
 export function openLiveCall({ provider, config, billing, db, call, people, broadcast, pushSound, messageById, down }) {
   const lines = new Map();
@@ -21,7 +24,7 @@ export function openLiveCall({ provider, config, billing, db, call, people, broa
     const l = { heard: '', said: '', in: 0, out: 0, timer: null };
     l.flush = () => {
       clearTimeout(l.timer);
-      const heard = l.heard.trim(), said = l.said.trim();
+      const heard = tidy(l.heard), said = tidy(l.said);
       l.heard = l.said = '';
       if (!heard && !said) return;
       broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: '', said: '' });
@@ -30,7 +33,7 @@ export function openLiveCall({ provider, config, billing, db, call, people, broa
       saving.add(job);
     };
     const words = () => {
-      broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: l.heard.trim(), said: l.said.trim() });
+      broadcast(people, { type: 'caption', callId: call.id, speakerId: speaker.id, heard: tidy(l.heard), said: tidy(l.said) });
       clearTimeout(l.timer);
       if (l.said.length > 160 && /[.!?。…]\s*$/.test(l.said)) return l.flush();
       l.timer = setTimeout(l.flush, l.said ? PAUSE_MS : PAUSE_MS * 4); // the translation comes some seconds after the words
