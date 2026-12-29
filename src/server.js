@@ -11,6 +11,7 @@ import { createService } from './service.js';
 import { createMaxPlus } from './providers/maxplus.js';
 import { createMock } from './providers/mock.js';
 import { enabledLanguages } from './languages.js';
+import { selfCheck } from './selfcheck.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
@@ -130,6 +131,18 @@ export async function startServer(config, { provider } = {}) {
     throw new AppError('not_found', 404);
   }
 
+  // The icon carries the app's name in the visitor's language.
+  async function manifest(res, lang) {
+    const read = async (name) => JSON.parse(await readFile(join(PUBLIC, name), 'utf8'));
+    const data = await read('app.webmanifest');
+    if (config.enabledLangs.includes(lang)) {
+      const words = await read(`i18n/${lang}.json`).catch(() => ({}));
+      Object.assign(data, { lang, name: words.app ?? data.name, short_name: words.icon_name ?? data.short_name });
+    }
+    res.writeHead(200, { 'Content-Type': MIME['.webmanifest'], 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify(data));
+  }
+
   async function file(res, pathname) {
     const rel = pathname === '/' || pathname.startsWith('/i/') ? 'index.html' : decodeURIComponent(pathname);
     const full = normalize(join(PUBLIC, rel));
@@ -146,6 +159,7 @@ export async function startServer(config, { provider } = {}) {
       if (url.pathname === '/healthz') { await db.query('SELECT 1'); return res.end('ok'); }
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (req.method !== 'GET') throw new AppError('not_found', 404);
+      if (url.pathname === '/app.webmanifest') return await manifest(res, url.searchParams.get('lang'));
       await file(res, url.pathname);
     } catch (error) {
       const known = error instanceof AppError;
@@ -184,7 +198,7 @@ export async function startServer(config, { provider } = {}) {
 
   await new Promise((resolve) => server.listen(config.port, resolve));
   return {
-    port: server.address().port, service, billing, db,
+    port: server.address().port, service, billing, db, provider: ai,
     async close() {
       closing = true;
       clearInterval(beat); service.stop();
@@ -200,6 +214,7 @@ export async function startServer(config, { provider } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
+  if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   console.log(`http://localhost:${app.port}${config.maxplus.key ? '' : '  (demo mode: no MAXPLUS_API_KEY, translations are simulated)'}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => app.close().then(() => process.exit(0)));
 }

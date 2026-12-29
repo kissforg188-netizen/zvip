@@ -93,5 +93,13 @@
  "device_title": "Use this account elsewhere",
  "device_make": "Get a code",
  "device_hint": "Works once, within 10 minutes. Do not share it.",
- "e_bad_device_code": "That code is wrong or has expired. Get a new one."
+ "e_bad_device_code": "That code is wrong or has expired. Get a new one.",
+ "icon_name": "Talk across",
+ "install_why": "Open your chat with {name} any time from this icon",
+ "open_chat": "Start talking",
+ "and_1": "Tap the browser's menu button (three dots or three lines)",
+ "and_2": "Choose “Add to Home screen” or “Install app”",
+ "outside": "Open in browser",
+ "outside_hint": "Open this in your browser to be able to add an icon. If the button does nothing, choose “Open in browser” from this app’s menu.",
+ "outside_code": "In the browser, tap “I already have an account” and enter the code below"
 }

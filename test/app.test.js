@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { start, wav } from './helpers.js';
 import { createMock } from '../src/providers/mock.js';
+import { selfCheck } from '../src/selfcheck.js';
 
 const run = (name, options, fn) => test(name, async () => {
   const app = await start(options.env, options);
@@ -171,4 +172,32 @@ run('top-ups need the admin token and count once', { env: { ADMIN_TOKEN: 'x'.rep
   assert.deepEqual((await topup('x'.repeat(24))).data, { added: true, balance: 60 });
   assert.deepEqual((await topup('x'.repeat(24))).data, { added: false, balance: 60 });
   assert.deepEqual((await p.req('GET', '/api/credit')).data.history.map((h) => h.kind), ['topup', 'starter']);
+});
+
+test('the icon is named in the language of the person adding it', async () => {
+  const app = await start();
+  try {
+    const name = async (q) => (await app.request(null, 'GET', `/app.webmanifest${q}`)).data;
+    assert.equal((await name('?lang=ko')).short_name, '통역 대화');
+    assert.equal((await name('?lang=th')).short_name, 'คุยข้ามภาษา');
+    assert.equal((await name('?lang=../x')).short_name, 'คุยข้ามภาษา');
+    assert.equal((await name('?lang=ko')).icons.length, 4);
+  } finally { await app.close(); }
+});
+
+test('the startup check repeats until it has passed, then stays quiet', async () => {
+  const app = await start();
+  try {
+    const mock = createMock();
+    let calls = 0, broken = true;
+    const provider = { ...mock, translate: (r) => { calls++; if (broken) throw new Error('no model'); return mock.translate(r); } };
+    const lines = [];
+    const run = () => selfCheck({ db: app.db, config: app.config, provider, log: (l) => lines.push(l) });
+    assert.equal(await run(), false);
+    assert.match(lines[0], /th-ko FAILED .*no model/);
+    broken = false;
+    assert.equal(await run(), true);
+    assert.equal(await run(), true);
+    assert.equal(calls, 4);
+  } finally { await app.close(); }
 });

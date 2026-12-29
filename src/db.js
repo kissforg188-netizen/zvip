@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
   call_id TEXT, kind TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
   from_lang TEXT, to_lang TEXT, units NUMERIC NOT NULL, unit TEXT NOT NULL, cost BIGINT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS checks (setup TEXT PRIMARY KEY, passed_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS usage_created ON usage_events(created_at);
 `;
 

@@ -8,10 +8,22 @@ const inviteToken = /^\/i\/([\w-]+)/.exec(location.pathname)?.[1];
 
 // Chrome offers installing through this event; iPhone has no such event, only the share menu.
 let installer;
-addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; if (state.view === 'contacts') go('contacts'); });
-addEventListener('appinstalled', () => { installer = null; if (state.view === 'contacts') go('contacts'); });
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; redrawInstall(); });
+addEventListener('appinstalled', () => { installer = null; redrawInstall(); });
+const redrawInstall = () => { if (['contacts', 'install'].includes(state.view)) go(state.view); };
 const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isApple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(navigator.userAgent);
+// Invite links are often opened inside a messenger, which cannot add icons and keeps its own sign-in.
+const messenger = /KAKAOTALK|\bLine\/|NAVER\(|FBAN|FBAV|Instagram/i.exec(navigator.userAgent)?.[0].toLowerCase();
+const canAddIcon = () => !isInstalled() && !!(installer || isApple || isAndroid || messenger);
+function openOutside() {
+  const url = new URL(location.href);
+  if (messenger.startsWith('line')) { url.searchParams.set('openExternalBrowser', '1'); location.href = url; }
+  else if (messenger === 'kakaotalk') location.href = `kakaotalk://web/openExternal?url=${encodeURIComponent(url)}`;
+  else if (isAndroid) location.href = `intent://${url.host}${url.pathname}#Intent;scheme=https;end`;
+}
+const outsideCard = () => h('div', { class: 'card' }, h('p', {}, t('outside_hint')), h('button', { type: 'button', onclick: openOutside }, t('outside')));
 
 // ---- small helpers ----
 const ICONS = {
@@ -70,6 +82,9 @@ async function useWords(code) {
   words = await load(code);
   document.documentElement.lang = code;
   document.title = t('app');
+  document.querySelector('meta[name=apple-mobile-web-app-title]').content = t('icon_name');
+  const manifest = document.querySelector('link[rel=manifest]'), href = `/app.webmanifest?lang=${code}`;
+  if (manifest.getAttribute('href') !== href) manifest.setAttribute('href', href);
 }
 const face = (person, extra = '') => h('div', { class: `face ${extra}`, 'aria-hidden': 'true', css: { background: lang(person.lang).color, color: lang(person.lang).ink } }, [...person.name][0] ?? '?');
 const room = (id = state.roomId) => state.rooms.find((r) => r.id === id);
@@ -122,9 +137,9 @@ const screens = {
     return profileForm({
       start: draft, submit: invite ? t('join') : t('start'), needCode: !invite,
       title: invite
-        ? h('div', { class: 'stack' }, h('h1', {}, t('invited_by', { name: invite.name })), h('p', { class: 'soft' }, t('invited_hint')))
+        ? h('div', { class: 'stack' }, h('h1', {}, t('invited_by', { name: invite.name })), h('p', { class: 'soft' }, t('invited_hint')), messenger && outsideCard())
         : h('h1', {}, t('which_language')),
-      onsubmit: async (p) => { await api('/signup', { method: 'POST', body: { ...p, invite: inviteToken } }); await boot(); },
+      onsubmit: async (p) => { await api('/signup', { method: 'POST', body: { ...p, invite: inviteToken } }); await boot(!!invite); },
     });
   },
   device() {
@@ -136,9 +151,13 @@ const screens = {
   },
   install: () => h('div', { class: 'page' },
     h('h1', {}, t('install')),
-    h('ol', { class: 'steps' }, ['ios_1', 'ios_2', 'ios_3'].map((k) => h('li', {}, t(k)))),
-    h('div', { class: 'card' }, h('h2', {}, t('device_code')), h('p', { class: 'code', role: 'status' }, state.deviceCode.replace(/(.{5})/, '$1 ')), h('p', {}, t('device_hint'))),
-    h('button', { class: 'outline end', onclick: () => history.back() }, t('back'))),
+    state.welcome && h('p', { class: 'soft' }, t('install_why', { name: room(state.welcome)?.peer.name ?? '' })),
+    messenger ? [outsideCard(), h('p', {}, t('outside_code'))]
+      : installer ? h('button', { onclick: act(addIcon) }, t('install'))
+        : h('ol', { class: 'steps' }, (isApple ? ['ios_1', 'ios_2', 'ios_3'] : ['and_1', 'and_2']).map((k) => h('li', {}, t(k)))),
+    state.deviceCode && h('div', { class: 'card' }, h('h2', {}, t('device_code')), h('p', { class: 'code', role: 'status' }, state.deviceCode.replace(/(.{5})/, '$1 ')), h('p', {}, t('device_hint'))),
+    state.welcome ? h('button', { class: 'solid end', onclick: act(() => openRoom(state.welcome)) }, t('open_chat'))
+      : h('button', { class: 'outline end', onclick: () => history.back() }, t('back'))),
   contacts: () => h('div', { class: 'page' },
     h('div', { class: 'person', css: { border: '0', padding: '0' } }, h('h1', { class: 'grow' }, t('contacts')),
       h('button', { class: 'icon', 'aria-label': t('settings'), onclick: act(async () => { state.credit = await api('/credit'); go('settings'); }) }, icon('gear'))),
@@ -149,8 +168,8 @@ const screens = {
           h('span', { class: 'soft clip', css: { display: 'block' } }, r.last ? reading(r.last).main : t('new_friend')))),
         h('button', { class: 'icon', 'aria-label': t('call_name', { name: r.peer.name }), onclick: () => startCall(r.id) }, icon('phone')))))
       : h('p', { class: 'soft' }, t('no_contacts')),
-    !isInstalled() && (installer || isApple) && h('button', { class: 'outline end', onclick: act(addIcon) }, t('install')),
-    h('div', { class: `card ${!isInstalled() && (installer || isApple) ? '' : 'end'}` }, h('h2', {}, t('invite_title')), h('p', {}, t('invite_hint')), h('button', { onclick: act(sendInvite) }, t('invite')))),
+    canAddIcon() && h('button', { class: 'outline end', onclick: act(addIcon) }, t('install')),
+    h('div', { class: `card ${canAddIcon() ? '' : 'end'}` }, h('h2', {}, t('invite_title')), h('p', {}, t('invite_hint')), h('button', { onclick: act(sendInvite) }, t('invite')))),
   chat() {
     const { peer } = room();
     const input = h('textarea', { rows: 1, maxLength: 1000, placeholder: t('composer'), 'aria-label': t('composer'), value: state.draftText ?? '',
@@ -295,12 +314,15 @@ async function loadOlder() {
 }
 const newDeviceCode = async () => (await api('/device-code', { method: 'POST' })).code;
 async function addIcon() {
-  if (installer) { installer.prompt(); await installer.userChoice; installer = null; return go('contacts'); }
-  go('install', { deviceCode: await newDeviceCode() });
+  if (!installer) return showInstall();
+  installer.prompt(); await installer.userChoice; installer = null;
+  return state.welcome && state.view === 'install' ? openRoom(state.welcome) : go('contacts');
 }
+// An iPhone icon and a messenger do not share the browser's sign-in, so the account moves with a code.
+const showInstall = async (welcome = null) => go('install', { welcome, deviceCode: isApple || messenger ? await newDeviceCode() : '' });
 async function sendInvite() {
   const { token } = await api('/invites', { method: 'POST' });
-  const url = `${location.origin}/i/${token}`;
+  const url = `${location.origin}/i/${token}?openExternalBrowser=1`; // LINE reads this and opens the phone's own browser
   if (navigator.share && matchMedia('(pointer: coarse)').matches) {
     try { await navigator.share({ url }); return; } catch (error) { if (error.name === 'AbortError') return; }
   }
@@ -322,15 +344,16 @@ let wake;
 const keepAwake = async () => { try { wake = await navigator.wakeLock?.request('screen'); } catch { /* battery saver may refuse */ } };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && audio) keepAwake(); });
 let ringer;
+const vibrate = (pattern) => { if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(pattern); };
 function ring(on) {
   clearInterval(ringer); ringer = null;
-  navigator.vibrate?.(0);
+  vibrate(0);
   if (!on) return;
   const context = new AudioContext(); // silent until the page has been tapped once
   let n = 0;
   const once = () => {
     if (n++ > 25) return ring(false);
-    navigator.vibrate?.([400, 200, 400]);
+    vibrate([400, 200, 400]);
     const tone = context.createOscillator(), gain = context.createGain();
     gain.gain.value = 0.15; tone.frequency.value = 520;
     tone.connect(gain).connect(context.destination);
@@ -435,7 +458,7 @@ async function loadMe() {
   me = info.user;
   if (me) await useWords(me.lang);
 }
-async function boot() {
+async function boot(isNew = false) {
   await loadMe();
   if (!me) {
     const wanted = navigator.languages.map((l) => l.slice(0, 2)).find((l) => info.languages.some((x) => x.code === l)) ?? info.languages[0].code;
@@ -450,7 +473,8 @@ async function boot() {
     history.replaceState(null, '', '/');
   }
   state.rooms = await api('/rooms');
-  if (joined) await openRoom(joined); else go('contacts');
+  if (joined && isNew && canAddIcon()) await showInstall(joined);
+  else if (joined) await openRoom(joined); else go('contacts');
   connect();
 }
 boot().catch((error) => { console.error(error); explain(error.code); });

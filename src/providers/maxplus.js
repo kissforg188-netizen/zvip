@@ -78,12 +78,12 @@ export function createMaxPlus(config, fetchImpl = fetch) {
       };
     },
 
-    async transcribe({ audio, seconds, lang }) {
+    async transcribe({ audio, seconds, lang, mime = 'audio/wav' }) {
       const form = new FormData();
       form.set('channel_slug', 'speak');
       form.set('model', sttModel);
       form.set('language', lang);
-      form.set('file', new Blob([audio], { type: 'audio/wav' }), 'speech.wav');
+      form.set('file', new Blob([audio], { type: mime }), mime === 'audio/mpeg' ? 'speech.mp3' : 'speech.wav');
       const task = await speechJob({ body: form });
       const billed = Math.max(seconds, cost.sttMinSeconds);
       return { text: (task.text ?? '').trim(), model: sttModel, units: billed, unit: 'second', cost: Math.ceil(billed / 60 * cost.sttPerMinute) };

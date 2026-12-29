@@ -26,8 +26,8 @@ writeFileSync(mic, wav);
 const app = await start({ SIGNUP_CODE: 'demo' });
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${mic}`] });
 const problems = [];
-async function phone(name, locale, device) {
-  const context = await browser.newContext({ ...devices[device], locale, permissions: ['microphone'] });
+async function phone(name, locale, device, agent = '') {
+  const context = await browser.newContext({ ...devices[device], userAgent: devices[device].userAgent + agent, locale, permissions: ['microphone'] });
   const page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|status of 409/.test(m.text() + m.location().url)) problems.push(`${name}: ${m.text()}`); });
@@ -57,6 +57,12 @@ try {
   await korean.getByRole('button', { name: '여자 목소리' }).click();
   await korean.shot('2-invited');
   await korean.getByRole('button', { name: '대화 시작' }).click();
+  // a new friend is first offered the icon, in their own language
+  await korean.getByText('이 아이콘으로 언제든 นก 님과 대화할 수 있어요').waitFor();
+  assert.equal((await korean.locator('.code').textContent()).replace(' ', '').length, 10);
+  assert.equal(await korean.locator('meta[name=apple-mobile-web-app-title]').getAttribute('content'), '통역 대화');
+  await korean.shot('2b-invited-icon');
+  await korean.getByRole('button', { name: '대화하러 가기' }).click();
   await korean.getByPlaceholder('메시지 입력').waitFor();
   await thai.getByText('민지').first().waitFor();
   await thai.shot('3-contacts');
@@ -119,6 +125,22 @@ try {
   await icon.shot('12-device');
   await icon.getByRole('button', { name: '계정 열기' }).click();
   await icon.getByText('นก').first().waitFor();
+
+  // the same link inside KakaoTalk offers to leave it; on Android the browser's menu is explained
+  const again = await thai.evaluate(() => fetch('/api/invites', { method: 'POST' }).then((r) => r.json()));
+  const kakao = await phone('kakao', 'ko-KR', 'Pixel 7', ' KAKAOTALK/25.1');
+  await kakao.goto(`${app.origin}/i/${again.token}`);
+  await kakao.getByRole('button', { name: '브라우저에서 열기' }).waitFor();
+  await kakao.shot('13-kakaotalk');
+  const android = await phone('android', 'ko-KR', 'Pixel 7');
+  await android.goto(`${app.origin}/i/${again.token}?openExternalBrowser=1`);
+  await android.getByLabel('친구에게 보일 이름').fill('준호');
+  await android.getByRole('button', { name: '대화 시작' }).click();
+  await android.getByText('‘홈 화면에 추가’ 또는 ‘앱 설치’를 선택하세요').or(android.getByRole('button', { name: '홈 화면에 아이콘 추가' })).first().waitFor();
+  assert.equal(await android.locator('.code').count(), 0);
+  await android.shot('14-android-icon');
+  await android.getByRole('button', { name: '대화하러 가기' }).click();
+  await android.getByPlaceholder('메시지 입력').waitFor();
   assert.deepEqual(problems, []);
   console.log(`ok: two phones chatted and called; pictures in ${shots}`);
 } finally {
