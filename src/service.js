@@ -12,7 +12,7 @@ const INVITE_DAYS = 7;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32, without look-alikes
 const AUDIO_TTL_MS = 5 * 60_000;
 
-export function createService({ db, billing, provider, liveProvider, ear, config, push, pushSound, notify = async () => {}, outdated = async () => {} }) {
+export function createService({ db, billing, provider, liveProvider, ear, config, push, pushSound, listensTo = () => 'voice', notify = async () => {}, outdated = async () => {} }) {
   const audio = new Map(); // id -> { roomId, data, mime }: kept in memory for five minutes, never on disk
   const live = new Map(); // callId -> { ring, meter, drops: per person, chains: per speaker, voices: per message and language }
 
@@ -238,7 +238,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     const people = await members(call.room_id);
     if (!liveProvider || people.length !== 2 || people[0].lang === people[1].lang) return;
     if (config.google.calls === 'interpreter') {
-      state.interpreters = new Map(people.map((p) => [p.id, openInterpreter(config.google, { from: p.lang, to: people.find((x) => x !== p).lang, speaker: p })]));
+      state.interpreters = new Map(people.map((p) => [p.id, openInterpreter(config.google, { from: p.lang, to: people.find((x) => x !== p).lang, speaker: p, names: people.map((x) => x.name), quiet: listensTo(people.find((x) => x !== p).id) === 'text' })]));
       return;
     }
     if (config.google.calls !== 'live') return;
@@ -391,9 +391,10 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       push(speaker.id, { type: 'caption', callId: c.id, speakerId: speaker.id, heard: text, said: '' }); shown = true;
       const hz = pitch(wav.subarray(44)), voice = whoSpeaks(hz, speaker.voice);
       await previous;
-      const r = await line.say(text, { voice,
-        sound: (pcm) => { first ||= Date.now() - began; pushSound(listener.id, pcm); },
-        words: (said) => caption(text, said),
+      const reads = listensTo(listener.id) === 'text'; // asked late: it can be switched in the middle of a call
+      const r = await line.say(text, { voice: reads ? 'none' : voice,
+        sound: (pcm) => { if (reads) return; first ||= Date.now() - began; pushSound(listener.id, pcm); },
+        words: (said) => { if (reads) first ||= Date.now() - began; caption(text, said); },
       });
       caption('', '');
       await billing.recordUsage({ ...usage, provider: ear.name, kind: 'turn', model: r.model, from: speaker.lang, to: listener.lang, units: Math.ceil(seconds + r.seconds), unit: 'second', cost: Math.ceil(config.cost.turn + r.seconds * config.cost.voicePerSecond) });
@@ -404,7 +405,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
         await db.query('INSERT INTO message_translations(message_id,lang,text) VALUES($1,$2,$3)', [row.id, listener.lang, r.text.slice(0, 1000)]);
         broadcast(people, { type: 'message', message: await messageById(row.id), spoken: true });
       }
-      console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard in ${hearing} ms, ${listener.lang} voice from ${first} ms, ${r.seconds.toFixed(1)} s long, ${voice} voice for ${hz} Hz`);
+      console.log(`call: ${seconds.toFixed(1)} s of ${speaker.lang} speech, heard in ${hearing} ms, ${listener.lang} ${reads ? 'text' : `${voice} voice`} from ${first} ms, all in ${Date.now() - began} ms, ${hz} Hz`);
       return true;
     } catch (error) {
       if (shown) caption('', '');

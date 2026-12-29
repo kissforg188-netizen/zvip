@@ -129,3 +129,18 @@ test('words in another language are not passed on', async () => {
   assert.equal((await c.b.until(done)).message.text, 'สำรอง');
   await c.close();
 });
+
+for (const voiceOnly of [false, true]) test(`a listener who reads gets words and no sound${voiceOnly ? ', also from a model that can only speak' : ''}`, async () => {
+  const c = await interpreted({ hear: () => 'สวัสดี', say: () => '안녕', voiceOnly });
+  c.b.ws.send(JSON.stringify({ type: 'here', visible: true, listen: 'text' })); await wait(50);
+  await c.say(c.a);
+  const { message, spoken } = await c.b.until(done);
+  assert.equal(spoken, true); assert.equal(message.translations.ko, '안녕');
+  assert.ok(c.b.events.some((e) => e.type === 'caption' && e.said === '안녕'));
+  await wait(100); assert.equal(c.heard.b, 0);
+  c.b.ws.send(JSON.stringify({ type: 'here', visible: true, listen: 'voice' })); await wait(50); // switched in the middle of the call
+  await c.say(c.a);
+  for (let i = 0; i < 200 && c.heard.b < 24_000; i++) await wait(10);
+  assert.equal(c.heard.b, 24_000);
+  await c.close();
+});

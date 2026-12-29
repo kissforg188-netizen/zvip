@@ -82,7 +82,9 @@ export async function startServer(config, { provider, sendPush } = {}) {
     const { old_app: said } = JSON.parse(await readFile(join(PUBLIC, `i18n/${lang}.json`), 'utf8'));
     push(userId, { type: 'caption', callId: call.id, speakerId: peerId, heard: said, said });
   };
-  const service = createService({ outdated, db, billing, provider: ai, liveProvider, ear, config, push, pushSound, notify: phones.notify });
+  // Someone reads the translation, unless a phone of theirs asked for the voice. Old versions of the app always play it.
+  const listensTo = (userId) => { const all = [...sockets.get(userId) ?? []].map((s) => s.listen); return all.length && all.every((l) => l === 'text') ? 'text' : 'voice'; };
+  const service = createService({ outdated, listensTo, db, billing, provider: ai, liveProvider, ear, config, push, pushSound, notify: phones.notify });
   await service.recover();
 
   const tries = new Map(); // signups per address in the last ten minutes
@@ -234,6 +236,7 @@ export async function startServer(config, { provider, sendPush } = {}) {
           if (said?.type !== 'here') return;
           ws.send('{"type":"here"}'); // tells the phone the line is really open
           ws.version = String(said.version ?? '').replace(/[^\w.-]/g, '').slice(0, 20) || undefined;
+          ws.listen = said.listen === 'text' ? 'text' : 'voice';
           const visible = said.visible === true, room = typeof said.roomId === 'string' ? said.roomId : null;
           if (ws.visible === visible && ws.room === room) return;
           Object.assign(ws, { visible, room });

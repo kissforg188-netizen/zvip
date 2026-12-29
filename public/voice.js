@@ -12,7 +12,8 @@ export class SentenceDetector {
     this.reset();
   }
   reset() { this.pre = []; this.blocks = []; this.loud = 0; this.quiet = 0; this.talking = false; }
-  push(block) {
+  // `floor`: how loud speech must at least be to start a sentence, while the other person's voice may leak into the microphone.
+  push(block, floor = 0) {
     const seconds = block.length / this.sampleRate;
     let sum = 0;
     for (const s of block) sum += s * s;
@@ -24,7 +25,7 @@ export class SentenceDetector {
       if (++this.turn % 10 === 0) this.noise = [...this.recent].sort((a, b) => a - b)[Math.floor(this.recent.length / 10)];
     }
     const threshold = Math.min(0.15, Math.max(0.012, this.noise * 3));
-    const voiced = level > (this.talking ? threshold * 0.7 : threshold);
+    const voiced = level > (this.talking ? threshold * 0.7 : Math.max(threshold, floor));
     if (!this.talking) {
       this.pre.push(block);
       while (this.pre.length * seconds > PRE_ROLL + START_BLOCKS * seconds) this.pre.shift();
@@ -77,8 +78,8 @@ export function findVoice(lang, male, voices = canSpeak ? speechSynthesis.getVoi
 
 export class CallAudio {
   // onBlocked(true): the phone keeps the sound system stopped, and only a tap can start it (see wake).
-  constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {}, onBlocked = () => {} }) {
-    Object.assign(this, { onSentence, onTalking, onPlaying, onWaiting, onSound, onBlocked, peerUntil: 0, holds: 0, muted: false, busy: false, queue: Promise.resolve(), closed: false, blocks: 0, blocked: false, turns: 0, mic: 0, real: 0, played: 0 });
+  constructor({ onSentence, onTalking, onPlaying, onWaiting = () => {}, onSound = () => {}, onBlocked = () => {}, onMic = () => {} }) {
+    Object.assign(this, { onSentence, onTalking, onPlaying, onWaiting, onSound, onBlocked, onMic, peerUntil: 0, holds: 0, muted: false, busy: false, queue: Promise.resolve(), closed: false, blocks: 0, blocked: false, turns: 0, mic: 0, real: 0, played: 0 });
     try { navigator.audioSession.type = 'play-and-record'; } catch { /* only Safari has it */ }
     // Phones only allow sound that a tap started: this constructor must run inside a tap.
     this.context = new AudioContext();
@@ -107,7 +108,7 @@ export class CallAudio {
       this.holding ??= setInterval(() => {
         if (!this.closed && this.detector?.talking && ++this.holds < 80) return;
         clearInterval(this.holding); this.holding = null; this.holds = 0;
-        const { held } = this; this.held = null;
+        const held = this.held ?? []; this.held = null;
         if (this.detector?.talking) this.detector.finish();
         for (const [d, t] of held) this.playLive(d, t);
       }, 100);
@@ -122,6 +123,7 @@ export class CallAudio {
     source.buffer = sound; source.connect(this.context.destination);
     this.until = Math.max(now + 0.1, this.until ?? 0);
     source.start(this.until); this.until += sound.duration;
+    (this.sounding ??= new Set()).add(source); source.onended = () => this.sounding.delete(source);
     if (silent) return;
     this.played += sound.duration;
     if (!this.playing) { if (this.detector?.talking) this.detector.finish(); this.playing = true; this.onSound('live translation'); }
@@ -129,15 +131,50 @@ export class CallAudio {
     clearTimeout(this.quiet);
     this.quiet = setTimeout(() => { this.playing = false; this.detector?.reset(); this.onPlaying(null); }, (this.until - now) * 1000 + 300);
   }
+  // Stops the translated voice at once, when the listener would rather read.
+  hush() {
+    this.held = null; clearTimeout(this.quiet); this.until = 0;
+    for (const s of this.sounding ?? []) s.stop();
+    this.sounding?.clear(); this.stopPlaying?.();
+    if (canSpeak) speechSynthesis.cancel();
+    if (this.playing) { this.playing = false; this.detector?.reset(); this.onPlaying(null); }
+  }
   async listen() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    if (this.closed) return stream.getTracks().forEach((t) => t.stop());
-    this.stream = stream;
-    this.live = stream.getAudioTracks()[0]; // also what the other phone hears, as in an ordinary call
-    this.openMic();
+    await this.takeMic();
+    if (this.closed) return;
     await this.wire();
     this.seen = 0; this.still = 0;
     this.guard = setInterval(() => this.check(), 1000);
+    this.inputs = await this.microphones();
+    navigator.mediaDevices.addEventListener?.('devicechange', this.onDevices = () => { clearTimeout(this.changed); this.changed = setTimeout(() => this.devices(), 1200); });
+  }
+  async takeMic() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (this.closed) return stream.getTracks().forEach((t) => t.stop());
+    this.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.stream = stream;
+    this.live = stream.getAudioTracks()[0]; // also what the other phone hears, as in an ordinary call
+    this.live.onended = () => this.changeMic('the microphone went away');
+    this.openMic();
+  }
+  microphones() { return navigator.mediaDevices.enumerateDevices().then((all) => all.filter((d) => d.kind === 'audioinput').map((d) => d.deviceId).sort().join(), () => ''); }
+  // Earphones were put on or taken off: the microphone of before may be silent or far away, so it is opened again.
+  async devices() {
+    const now = await this.microphones();
+    if (this.closed || now === this.inputs) return;
+    this.inputs = now;
+    await this.changeMic('earphones changed');
+  }
+  async changeMic(why) {
+    if (this.closed || this.changing) return;
+    this.changing = true;
+    try {
+      await this.takeMic();
+      if (this.closed) return;
+      await this.renew();
+      this.onMic(this.live);
+      this.onSound(`${why}: now ${this.context.sampleRate} Hz, microphone at ${this.live.getSettings?.().sampleRate ?? '?'} Hz`);
+    } catch (error) { this.onSound(`${why}, no new microphone: ${error.name}`); } finally { this.changing = false; }
   }
   // Joins the microphone to the sound system.
   async wire() {
@@ -152,8 +189,8 @@ export class CallAudio {
       for (let i = 0; i < data.length; i += 8) this.mic = Math.max(this.mic, Math.abs(data[i]));
       if (this.sendLive && !this.closed) this.piece(data);
       if (this.muted || this.playing || this.closed) return;
-      // Nor does it listen while the other person's real voice comes out of the speaker.
-      if (!this.detector.talking && this.hearsPeer()) this.detector.reset(); else this.detector.push(data);
+      // The phone takes most of the other person's voice out of the microphone. What is left must not start a sentence, but I may talk over them.
+      this.detector.push(data, this.hearsPeer() ? Math.max(0.03, this.peerLevel * 0.35) : 0);
     };
     context.createMediaStreamSource(this.stream).connect(tap);
     if (this.voice) this.hear(this.voice);
@@ -204,7 +241,8 @@ export class CallAudio {
     this.meter.getFloatTimeDomainData(this.level);
     const loud = Math.sqrt(this.level.reduce((sum, s) => sum + s * s, 0) / this.level.length);
     this.real = Math.max(this.real, loud);
-    if (loud > 0.006 && !this.peerSilent) this.peerUntil = performance.now() + 350;
+    if (performance.now() >= this.peerUntil) this.peerLevel = 0;
+    if (loud > 0.006 && !this.peerSilent) { this.peerUntil = performance.now() + 350; this.peerLevel = Math.max(loud, (this.peerLevel ?? 0) * 0.98); }
     return performance.now() < this.peerUntil;
   }
   mute(on) {
@@ -297,7 +335,9 @@ export class CallAudio {
     });
   }
   close() {
-    this.closed = true; clearTimeout(this.quiet);
+    this.closed = true; clearTimeout(this.quiet); clearTimeout(this.changed);
+    if (this.onDevices) navigator.mediaDevices.removeEventListener('devicechange', this.onDevices);
+    if (this.live) this.live.onended = null;
     this.stopPlaying?.();
     if (canSpeak) speechSynthesis.cancel();
     clearInterval(this.guard);

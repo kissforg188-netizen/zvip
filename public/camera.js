@@ -42,6 +42,11 @@ export class Camera {
       if (voice) this.onVoice(player.srcObject);
     }
   }
+  // Another microphone, for example of earphones, in the middle of the call.
+  changeVoice(track) {
+    const old = this.voice; this.voice = track;
+    this.pc?.getSenders().find((x) => x.track === old)?.replaceTrack(track).catch((error) => console.error('voice track', error));
+  }
   // Nothing is offered before both phones are in the call: an offer to a page that is gone would be lost.
   // Only one phone makes the first offer. When both did, the way between them was sometimes never found.
   begin() {

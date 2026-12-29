@@ -244,7 +244,9 @@ const screens = {
       h('div', { class: 'pair' },
         h('button', { id: 'mute', css: { color: '#16202B' }, onclick: () => { audio?.mute(!audio.muted); drawCall(); } }),
         h('button', { id: 'camera', css: { color: '#16202B' }, onclick: act(toggleCamera) })),
-      h('button', { id: 'real', class: 'plain', onclick: () => { localStorage.setItem('real', wantsReal() ? 'off' : 'on'); realVoice(); drawCall(); } }),
+      h('div', { class: 'pair', id: 'listen', role: 'group' }, ['text', 'voice'].map((v) => h('button', { type: 'button', 'data-listen': v, onclick: () => {
+        localStorage.setItem('listen', v); here(); if (v === 'text') audio?.hush(); realVoice(); drawCall();
+      } }, t(`listen_${v}`)))),
       h('button', { class: 'red', onclick: act(endCall) }, icon('end'), t('hang_up')));
   },
   after() {
@@ -318,14 +320,14 @@ function drawCall() {
   if (!box || !state.call) return;
   const { peer } = room(state.call.roomId);
   const wave = () => h('span', { class: 'wave', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('i'));
-  const now = state.captions ?? {}, theirs = now[peer.id]?.said || now[peer.id]?.heard, own = now[me.id]?.heard;
+  const now = state.captions ?? {}, theirs = now[peer.id]?.said || now[peer.id]?.heard, own = now[me.id]?.heard, last = reads() && state.lastSaid;
   let label = t('st_idle'), text = t(state.call.live ? 'st_live_text' : 'st_idle_text'), who = null, moving = false;
   if (state.playing) { label = t('st_play', { name: peer.name }); text = state.playing; who = peer; moving = true; }
   else if (state.talking) { label = t('st_talk'); text = own || '…'; who = me; moving = true; }
   else if (state.waiting?.length) { label = t('st_voice', { name: peer.name }); text = state.waiting[0]; }
-  else if (state.stages[peer.id] === 'translating' || state.stages[me.id] === 'translating') { label = t('st_translate'); text = '…'; }
-  else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = theirs || '…'; who = peer; moving = true; }
-  else if (theirs) { label = t('st_play', { name: peer.name }); text = theirs; who = peer; }
+  else if (state.stages[peer.id] === 'translating' || state.stages[me.id] === 'translating') { label = t('st_translate'); text = last || '…'; who = last ? peer : null; }
+  else if (state.peerTalking) { label = t('st_peer', { name: peer.name }); text = theirs || last || '…'; who = peer; moving = true; }
+  else if (theirs || last) { label = t('st_said', { name: peer.name }); text = theirs || last; who = peer; }
   else if (own) { label = t('st_talk'); text = own; who = me; }
   else if (audio?.muted) { label = t('st_muted'); text = ''; }
   box.style.background = who ? lang(who.lang).color : '#2A3745';
@@ -338,7 +340,7 @@ function drawCall() {
   lines.replaceChildren(...state.lines.map((m) => h('p', {}, h('strong', {}, m.senderId === me.id ? t('you') : peer.name), ' ', reading(m).main)));
   lines.scrollTop = lines.scrollHeight;
   document.querySelector('#mute').replaceChildren(icon('mic'), t(audio?.muted ? 'unmute' : 'mute'));
-  document.querySelector('#real').replaceChildren(t(wantsReal() ? 'real_off' : 'real_on'));
+  for (const b of document.querySelectorAll('[data-listen]')) b.setAttribute('aria-pressed', String((b.dataset.listen === 'text') === reads()));
   document.querySelector('#camera').replaceChildren(icon('camera'), t(camera?.on ? 'cam_off' : 'cam_on'));
 }
 function drawVideo() {
@@ -366,7 +368,7 @@ function here() {
   if (socket?.readyState !== 1) return;
   const line = socket, roomId = state.call?.roomId ?? (state.view === 'chat' ? state.roomId : null);
   answered = false;
-  line.send(JSON.stringify({ type: 'here', visible: !document.hidden, roomId, version: info?.version }));
+  line.send(JSON.stringify({ type: 'here', visible: !document.hidden, roomId, version: info?.version, listen: reads() ? 'text' : 'voice' }));
   if (!document.hidden) setTimeout(() => { if (!answered && line === socket && !document.hidden) line.close(); }, 5000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && socket?.readyState === 3) reconnect?.(); else here(); });
@@ -477,9 +479,10 @@ async function toggleCamera() {
 }
 // Two voices at once are hard to follow, so only the translation is heard. The person's real voice comes back when
 // translating fails, or when it is switched on with the button.
-const wantsReal = () => localStorage.getItem('real') === 'on';
+// 'text': hear the other person as they are and read the translation. 'voice': hear the translation instead.
+const reads = () => localStorage.getItem('listen') !== 'voice';
 function realVoice() {
-  const off = !!state.playing || !(wantsReal() || state.untranslated);
+  const off = !!state.playing || !(reads() || state.untranslated);
   if (camera) camera.ear.muted = off; // iPhones ignore the volume, not this
   if (audio) audio.peerSilent = off;
 }
@@ -487,7 +490,7 @@ const sendSound = (pcm) => { if (state.call?.status === 'active' && socket?.read
 function openAudio() {
   ring(false); keepAwake();
   audio?.close();
-  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {}, deaf: null, untranslated: false });
+  Object.assign(state, { talking: false, playing: null, waiting: [], stages: {}, captions: {}, lastSaid: '', deaf: null, untranslated: false });
   audio = new CallAudio({
     onSentence: (wav) => { if (state.call?.status === 'active' && !state.call.live) api(`/calls/${state.call.id}/speech?id=${newId()}`, { method: 'POST', raw: wav }).catch((e) => explain(e.code)); },
     onTalking: (on) => { state.talking = on; signal({ talking: on }); drawCall(); },
@@ -495,6 +498,7 @@ function openAudio() {
     onWaiting: (n, text) => { if (n > 0) state.waiting.push(text); else state.waiting.shift(); drawCall(); },
     onSound: (sound) => signal({ sound }),
     onBlocked: () => drawCall(),
+    onMic: (track) => camera?.changeVoice(track),
   });
 }
 // Keep the screen on during a call: a sleeping phone stops its microphone.
@@ -611,7 +615,7 @@ const handlers = {
     const r = room(m.roomId);
     if (r && (!r.last || r.last.seq <= m.seq)) r.last = m;
     if (m.roomId === state.roomId) { put(state.messages, m); drawMessages(m.senderId === me.id); }
-    if (state.call && m.callId === state.call.id) { put(state.lines, m); if (m.senderId !== me.id && m.status !== 'pending') { state.untranslated = m.status === 'failed'; realVoice(); } drawCall(); if (!spoken || ownVoice()) voice(m); }
+    if (state.call && m.callId === state.call.id) { put(state.lines, m); if (m.senderId !== me.id && m.status !== 'pending') { state.untranslated = m.status === 'failed'; if (m.status === 'done') state.lastSaid = reading(m).main; realVoice(); } drawCall(); if (!reads() && (!spoken || ownVoice())) voice(m); }
     if (state.view === 'after' && m.callId === state.ended.call.id) { put(state.ended.lines, m); go('after'); }
     if (state.view === 'contacts') go('contacts');
   },
@@ -643,7 +647,7 @@ function connect(delay = 500) {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   socket.binaryType = 'arraybuffer';
   socket.onmessage = ({ data }) => {
-    if (typeof data !== 'string') return ownVoice() ? null : audio?.playLive(data, () => state.captions[room(state.call?.roomId)?.peer.id]?.said || state.lastSaid || '…');
+    if (typeof data !== 'string') return ownVoice() || reads() ? null : audio?.playLive(data, () => state.captions[room(state.call?.roomId)?.peer.id]?.said || state.lastSaid || '…');
     const e = JSON.parse(data); Promise.resolve(handlers[e.type]?.(e)).catch(console.error); };
   socket.onopen = () => { delay = 500; state.online = true; if (notice.textContent === t('offline')) notice.textContent = ''; };
   socket.onclose = () => {

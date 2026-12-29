@@ -65,3 +65,4 @@ input,textarea{width:100%;min-height:52px;border:2px solid var(--edge);border-ra
 [aria-busy=true]{animation:busy 1s ease-in-out infinite alternate}@keyframes busy{to{opacity:.35}}@media(prefers-reduced-motion:reduce){[aria-busy=true]{animation:none;opacity:.5}}
 .on{color:#0B6B3A;font-size:14px;font-weight:600}.on::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#1E9E57;margin-right:6px}.name .on{margin-left:10px}#present:empty{display:none}
 #real{background:none;color:#B9C4CE;min-height:44px;text-decoration:underline;padding:4px}
+#listen button{white-space:normal;font-size:15px;line-height:1.25;background:transparent;color:#fff;border:2px solid #4A5868}#listen button[aria-pressed=true]{background:#fff;color:#16202B;border-color:#fff}

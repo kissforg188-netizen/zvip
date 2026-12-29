@@ -95,10 +95,21 @@ try {
   for (const page of [thai, korean]) await page.waitForFunction(async () => window.link && [...(await window.link.getStats()).values()].some((x) => x.type === 'inbound-rtp' && x.kind === 'audio' && x.totalAudioEnergy > 0.01), null, { timeout: 20000 });
 
   await thai.waitForFunction(() => document.querySelectorAll('#lines p').length >= 2, null, { timeout: 30000 });
-  await korean.waitForFunction(() => /님의 말을 듣는 중/.test(document.querySelector('#status')?.textContent), null, { timeout: 30000 });
+  // at first everyone hears the real voice and reads the translation
+  await korean.waitForFunction(() => /오늘 통화 괜찮아요/.test(document.querySelector('#status .said')?.textContent), null, { timeout: 30000 });
+  await thai.waitForFunction(() => /สะดวกค่ะ/.test(document.querySelector('#status .said')?.textContent), null, { timeout: 30000 });
   await korean.shot('7-call-korean');
-  // both phones play the translated voice, and the real voice under it is off
-  for (const l of ['th', 'ko']) await (async () => { for (let i = 0; i < 100 && !told.includes(`call: ${l} phone: live translation`); i++) await thai.waitForTimeout(100); assert.ok(told.includes(`call: ${l} phone: live translation`), `${l} phone played the translation`); })();
+  assert.ok(!told.some((l) => l.endsWith('live translation')), 'nobody asked for the translated voice');
+  // earphones are put on in the middle of the call: the microphone is opened again and the other phone still hears it
+  await thai.evaluate(() => { const all = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices); navigator.mediaDevices.enumerateDevices = async () => [...await all(), { kind: 'audioinput', deviceId: 'earphones' }]; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
+  for (let i = 0; i < 50 && !told.some((l) => /th phone: earphones changed: now/.test(l)); i++) await thai.waitForTimeout(100);
+  assert.ok(told.some((l) => /th phone: earphones changed: now/.test(l)), 'the new microphone is used');
+  const energy = () => korean.evaluate(async () => Math.max(...[...(await window.link.getStats()).values()].filter((x) => x.type === 'inbound-rtp' && x.kind === 'audio').map((x) => x.totalAudioEnergy)));
+  const before = await energy(); await thai.waitForTimeout(4000); assert.ok(await energy() > before, 'the real voice still arrives');
+  // then both ask for the translated voice instead
+  await thai.getByRole('button', { name: 'ฟังเสียงแปล' }).click();
+  await korean.getByRole('button', { name: '통역 음성 듣기' }).click();
+  for (const l of ['th', 'ko']) await (async () => { for (let i = 0; i < 150 && !told.includes(`call: ${l} phone: live translation`); i++) await thai.waitForTimeout(100); assert.ok(told.includes(`call: ${l} phone: live translation`), `${l} phone played the translation`); })();
   await thai.shot('8-call-thai');
   await thai.getByRole('button', { name: 'ปิดไมค์' }).click();
   await thai.getByRole('button', { name: 'เปิดไมค์' }).waitFor();

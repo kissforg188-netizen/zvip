@@ -1,13 +1,9 @@
-// Temporary: checks telling men from women, and runs the interpreter of calls once with real sound, on the live server. Remove afterwards.
+// Temporary: runs the lines of accuracy.js through the interpreter of calls once, with and without its guide, on the live server. Remove afterwards.
 import { openInterpreter } from './providers/interpreter.js';
+import { LINES } from './accuracy.js';
 import { pitch, whoSpeaks } from './pitch.js';
 import { speech, to16k } from './livecheck.js';
 
-const TALK = [
-  ['ko', '너의 목소리가 그냥 들리고, 통역돼서 들리고.'], ['ko', '그래서 목소리 두 개가 같이 들려.'], ['th', 'แต่แปลไม่ถูกเลย'], ['th', 'ตอนนี้โอเคแล้ว แต่ยังงงไปหมดเลย'],
-  ['ko', '밥은 먹었어? 오늘 뭐 했어?'], ['th', 'กินแล้ว วันนี้อยู่บ้านทั้งวันเลย ขี้เกียจออกไปไหน'], ['ko', '나도 가고 싶은데 회사 때문에 못 가. 미안해.'],
-  ['th', 'สิ้นเดือนหน้าเราจะบินไปหาที่ปูซาน มารับที่สนามบินได้ไหม'], ['ko', '아까 전화했는데 왜 안 받았어?'], ['th', 'อ๋อ เมื่อกี้อาบน้ำอยู่ ไม่ได้ยินเสียงโทรศัพท์'],
-];
 const wav = (pcm, rate = 16000) => { const h = Buffer.alloc(44); h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40); return Buffer.concat([h, pcm]); };
 function phone(pcm, hot) {
   const out = Buffer.alloc(pcm.length), gain = hot ? 6 : 0.4; let low = 0, sum = 0;
@@ -18,20 +14,28 @@ function phone(pcm, hot) {
 }
 
 export async function bench(config, db, provider) {
-  const { google, maxplus } = config, setup = 'bench8';
+  const { google, maxplus } = config, setup = 'bench9';
   if (!google.key || (await db.query('SELECT 1 FROM checks WHERE setup=$1', [setup])).length) return;
   await db.query('INSERT INTO checks (setup) VALUES ($1) ON CONFLICT DO NOTHING', [setup]);
-  const log = (...x) => console.log(`b8 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
-  const line = openInterpreter(google, { from: 'ko', to: 'th', speaker: { voice: 'male' }, log });
-  let n = 0;
-  for (const kind of ['male', 'female']) for (const name of maxplus.voices[kind]) {
-    const [from, text] = TALK[n++ % TALK.length];
-    try {
-      const pcm = phone(await speech(maxplus, text, name), n % 2), at = Date.now(), hz = pitch(pcm), took = Date.now() - at, voice = whoSpeaks(hz, 'male');
-      let first = 0; const began = Date.now(), all = [];
-      const said = from === 'ko' ? await line.say(text, { voice, words() {}, sound(p) { first ||= Date.now() - began; all.push(p); } }) : null;
-      log(kind, name, from, `${hz} Hz in ${took} ms`, `taken for ${voice}`, said ? `says ${said.text} | first ${first} ms, at ${pitch(to16k(wav(Buffer.concat(all), 24000)))} Hz` : '');
-    } catch (e) { log(kind, name, `FAILED ${e.message}`); }
-  }
-  line.close(); log('DONE');
+  const log = (...x) => console.log(`b9 | ${x.join(' | ').replace(/\n+/g, ' / ').slice(0, 700)}`);
+  await Promise.all(['ko', 'th'].map(async (from) => {
+    const to = from === 'th' ? 'ko' : 'th', kinds = ['male', 'female'];
+    const open = (plain) => openInterpreter(google, { from, to, speaker: { voice: 'male' }, names: [], plain, log });
+    const plain = open(true), guided = open(false);
+    for (const [n, [, text]] of LINES.filter((l) => l[0] === from).entries()) {
+      try {
+        const kind = kinds[n % 2], name = maxplus.voices[kind][n % maxplus.voices[kind].length], pcm = phone(await speech(maxplus, text, name), n % 3), hz = pitch(pcm);
+        const run = async (line) => {
+          const began = Date.now(); let first = 0;
+          const heard = await line.hear(pcm).then((r) => r.text, (e) => `FAILED ${e.message}`), at = Date.now() - began;
+          const again = Date.now(), said = await line.say(text, { words() {}, sound() { first ||= Date.now() - again; } }).then((r) => r.text, (e) => `FAILED ${e.message}`);
+          return `${heard === text ? '=' : heard} (${at}) -> ${said} (${first})`;
+        };
+        const [a, b] = await Promise.all([run(plain), run(guided)]);
+        const t0 = Date.now(), wrote = await guided.say(text, { voice: 'none' }).then((r) => `${r.text} (${Date.now() - t0}, ${r.seconds ? 'spoken' : 'written'})`, (e) => `FAILED ${e.message}`);
+        log(`${from}${n + 1}`, `${name} ${kind} ${hz} Hz ${whoSpeaks(hz, 'male')}`, text, `PLAIN ${a}`, `GUIDE ${b}`, `TEXT ${wrote}`);
+      } catch (e) { log(`${from}${n + 1}`, `FAILED ${e.message}`); }
+    }
+    plain.close(); guided.close(); log('DONE', from);
+  }));
 }

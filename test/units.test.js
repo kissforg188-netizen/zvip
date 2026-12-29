@@ -117,6 +117,13 @@ test('speech is cut into sentences at pauses, and noise alone sends nothing', ()
   assert.ok(Math.abs(wavSeconds(sent[0]) - 4) < 0.2, String(wavSeconds(sent[0])));
 });
 
+test('the other voice leaking into the microphone starts nothing, talking over it does', () => {
+  const sent = [], d = new SentenceDetector(48000, (w) => sent.push(w));
+  const feed = (seconds, level, floor) => { for (let i = 0; i < seconds / 0.03; i++) d.push(Float32Array.from({ length: 1440 }, (_, j) => level * Math.sin(j / 8)), floor); };
+  feed(1, 0.002); feed(2, 0.03, 0.05); feed(1, 0.002); assert.equal(sent.length, 0);
+  feed(1.5, 0.2, 0.05); feed(1, 0.002); assert.equal(sent.length, 1);
+});
+
 test('every screen text exists in all three files with the same placeholders', () => {
   const read = (l) => JSON.parse(readFileSync(new URL(`../public/i18n/${l}.json`, import.meta.url)));
   const holes = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, (v.match(/\{\w+\}/g) ?? []).sort().join()]));
