@@ -130,8 +130,8 @@ test('words in another language are not passed on', async () => {
   await c.close();
 });
 
-for (const voiceOnly of [false, true]) test(`a listener who reads gets words and no sound${voiceOnly ? ', also from a model that can only speak' : ''}`, async () => {
-  const c = await interpreted({ hear: () => 'สวัสดี', say: () => '안녕', voiceOnly });
+test('a listener who reads gets words and no sound', async () => {
+  const c = await interpreted({ hear: () => 'สวัสดี', say: () => '안녕' });
   c.b.ws.send(JSON.stringify({ type: 'here', visible: true, listen: 'text' })); await wait(50);
   await c.say(c.a);
   const { message, spoken } = await c.b.until(done);

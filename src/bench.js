@@ -32,7 +32,7 @@ export async function bench(config, db, provider) {
           return `${heard === text ? '=' : heard} (${at}) -> ${said} (${first})`;
         };
         const [a, b] = await Promise.all([run(plain), run(guided)]);
-        const t0 = Date.now(), wrote = await guided.say(text, { voice: 'none' }).then((r) => `${r.text} (${Date.now() - t0}, ${r.seconds ? 'spoken' : 'written'})`, (e) => `FAILED ${e.message}`);
+        const t0 = Date.now(), wrote = await guided.say(text, { words() {} }).then((r) => `${r.text} (${Date.now() - t0}, ${r.seconds ? 'spoken' : 'written'})`, (e) => `FAILED ${e.message}`);
         log(`${from}${n + 1}`, `${name} ${kind} ${hz} Hz ${whoSpeaks(hz, 'male')}`, text, `PLAIN ${a}`, `GUIDE ${b}`, `TEXT ${wrote}`);
       } catch (e) { log(`${from}${n + 1}`, `FAILED ${e.message}`); }
     }

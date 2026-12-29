@@ -238,7 +238,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     const people = await members(call.room_id);
     if (!liveProvider || people.length !== 2 || people[0].lang === people[1].lang) return;
     if (config.google.calls === 'interpreter') {
-      state.interpreters = new Map(people.map((p) => [p.id, openInterpreter(config.google, { from: p.lang, to: people.find((x) => x !== p).lang, speaker: p, names: people.map((x) => x.name), quiet: listensTo(people.find((x) => x !== p).id) === 'text' })]));
+      state.interpreters = new Map(people.map((p) => [p.id, openInterpreter(config.google, { from: p.lang, to: people.find((x) => x !== p).lang, speaker: p, names: people.map((x) => x.name)})]));
       return;
     }
     if (config.google.calls !== 'live') return;
@@ -392,7 +392,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       const hz = pitch(wav.subarray(44)), voice = whoSpeaks(hz, speaker.voice);
       await previous;
       const reads = listensTo(listener.id) === 'text'; // asked late: it can be switched in the middle of a call
-      const r = await line.say(text, { voice: reads ? 'none' : voice,
+      const r = await line.say(text, { voice: reads ? speaker.voice : voice,
         sound: (pcm) => { if (reads) return; first ||= Date.now() - began; pushSound(listener.id, pcm); },
         words: (said) => { if (reads) first ||= Date.now() - began; caption(text, said); },
       });

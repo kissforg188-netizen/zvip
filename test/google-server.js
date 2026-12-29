@@ -41,10 +41,6 @@ export async function fakeLines(script) {
       if (!hearing && input.text) {
         const text = script.say(input.text, ws);
         if (!text) return;
-        if (mine.generationConfig.responseModalities[0] === 'TEXT') {
-          if (script.voiceOnly) return ws.close(1007, 'cannot write');
-          send({ modelTurn: { parts: [{ text }] } }); return send({ turnComplete: true });
-        }
         const pcm = Buffer.alloc(24_000);
         for (let n = 0; n < 12_000; n++) pcm.writeInt16LE(Math.round(Math.sin(n / 8) * 6000), n * 2);
         send({ outputTranscription: { text } });
