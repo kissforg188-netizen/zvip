@@ -321,11 +321,13 @@ export function createService({ db, billing, provider, liveProvider, ear, config
     if (state.heard.has(clientId)) return; // sent twice over a bad connection
     state.heard.add(clientId);
     // Hearing starts at once, even while the sentence before is still being translated. What follows keeps the order.
-    const job = speakJob(c, people, userId, wav, seconds, clientId, state.chains.get(userId));
-    state.chains.set(userId, job.catch(() => {}));
+    let letGo; // a sentence that needs the slower way does not hold up the ones after it
+    const passed = new Promise((r) => { letGo = r; });
+    const job = speakJob(c, people, userId, wav, seconds, clientId, state.chains.get(userId), letGo);
+    state.chains.set(userId, Promise.race([job.catch(() => {}), passed]));
     track(job);
   }
-  async function speakJob(c, people, userId, wav, seconds, clientId, previous) {
+  async function speakJob(c, people, userId, wav, seconds, clientId, previous, letGo) {
     const speaker = people.find((p) => p.id === userId);
     const usage = { userId: c.caller_id, callId: c.id, provider: provider.name };
     const stage = (s) => broadcast(people, { type: 'stage', callId: c.id, speakerId: userId, stage: s });
@@ -335,6 +337,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       await billing.assertUnderCostCap();
       const interpreter = live.get(c.id)?.interpreters?.get(userId);
       if (interpreter && people.length === 2 && await interpret(interpreter, { c, people, speaker, wav, seconds, clientId, previous, usage })) return;
+      if (interpreter) { await previous; letGo(); }
       const began = Date.now();
       const slow = async () => {
         const heard = await provider.transcribe({ audio: wav, seconds, lang: speaker.lang });
@@ -389,7 +392,7 @@ export function createService({ db, billing, provider, liveProvider, ear, config
       const { text } = await line.hear(wav.subarray(44));
       const hearing = Date.now() - began;
       push(speaker.id, { type: 'caption', callId: c.id, speakerId: speaker.id, heard: text, said: '' }); shown = true;
-      const hz = pitch(wav.subarray(44)), voice = whoSpeaks(hz, speaker.voice);
+      const hz = pitch(wav.subarray(44)), voice = line.last = whoSpeaks(hz, speaker.voice, line.last);
       await previous;
       const reads = listensTo(listener.id) === 'text'; // asked late: it can be switched in the middle of a call
       const r = await line.say(text, { voice: reads ? speaker.voice : voice,

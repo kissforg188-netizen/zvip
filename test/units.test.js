@@ -84,7 +84,7 @@ test('a man and a woman sharing a phone are told apart by pitch', () => {
   };
   for (const hz of [95, 120, 150, 210, 240]) assert.ok(Math.abs(pitch(voice(hz)) - hz) < hz * 0.12, `${hz}: ${pitch(voice(hz))}`);
   assert.equal(pitch(Buffer.alloc(64_000)), 0);
-  assert.deepEqual([whoSpeaks(120, 'male'), whoSpeaks(220, 'male'), whoSpeaks(220, 'female'), whoSpeaks(120, 'female'), whoSpeaks(0, 'female')], ['male', 'female', 'female', 'male', 'female']);
+  assert.deepEqual([whoSpeaks(120, 'male'), whoSpeaks(220, 'male'), whoSpeaks(220, 'female'), whoSpeaks(120, 'female'), whoSpeaks(0, 'female'), whoSpeaks(160, 'female', 'male')], ['male', 'female', 'female', 'male', 'female', 'male']);
 });
 
 test('no more than the allowed number of jobs run at once', async () => {

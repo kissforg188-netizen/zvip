@@ -30,5 +30,6 @@ export function pitch(pcm) {
   return found.length < 12 ? 0 : Math.round(found.sort((a, b) => a - b)[found.length >> 1]);
 }
 
-// The owner of the phone is assumed, unless the voice is clearly of the other kind.
-export const whoSpeaks = (hz, owner) => (owner === 'male' && hz > 185 ? 'female' : owner === 'female' && hz && hz < 145 ? 'male' : owner);
+// The owner of the phone is assumed until a voice is clearly of the other kind. In between, it is whoever clearly spoke last:
+// the account may say something else than the person holding the phone.
+export const whoSpeaks = (hz, owner, last = owner) => (hz > 185 ? 'female' : hz && hz < 145 ? 'male' : last);
