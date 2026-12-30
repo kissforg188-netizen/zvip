@@ -276,7 +276,6 @@ export async function startServer(config, { provider, sendPush } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = loadConfig();
   const app = await startServer(config);
-  import('./grant.js').then((m) => m.grant(app)).catch((error) => console.error('grant', error));
   if (config.maxplus.key) import('./bench.js').then((m) => m.bench(config, app.db, app.provider, createBilling(app.db, config))).catch((error) => console.error('bench', error));
   if (config.maxplus.key) selfCheck({ db: app.db, config, provider: app.provider }).catch((error) => console.error('selfcheck', error));
   if (config.google.calls === 'live' && config.google.key && config.maxplus.key) import('./livecheck.js').then((m) => m.liveCheck({ db: app.db, config, live: app.liveProvider })).catch((error) => console.error('livecheck', error));
